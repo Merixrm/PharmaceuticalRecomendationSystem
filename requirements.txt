@@ -1,0 +1,28 @@
+# ======================================================================
+# Pharmacy Recommendation System - Python dependencies
+#
+# Tested with Python 3.12. Install into a virtual environment with:
+#     python3 -m venv myenv
+#     ./myenv/bin/python -m pip install -r requirements.txt
+#
+# Versions are pinned so results are reproducible. Other packages
+# (scipy, joblib, threadpoolctl, python-dateutil, ...) are installed
+# automatically as dependencies of the packages below.
+# The website in web-base44/ is a separate Node.js app and does not use
+# this file; see web-base44/README.md.
+# ======================================================================
+
+# Data loading, cleaning, temporal splitting and all tabular processing.
+pandas==3.0.5
+
+# Numeric operations: rule scores, reorder decay, ranking metrics (NDCG).
+numpy==2.5.3
+
+# Charts shown during exploratory data analysis in main.py.
+matplotlib==3.11.1
+
+# BallTree with haversine distance to find pharmacies within 1 km.
+scikit-learn==1.9.0
+
+# FP-Growth frequent itemsets, association rules and TransactionEncoder.
+mlxtend==0.25.0

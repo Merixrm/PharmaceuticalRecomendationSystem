@@ -1,0 +1,79 @@
+# ======================================================================
+# Pharmacy Recommendation System - Git ignore rules
+# The website in web-base44/ has its own .gitignore for Node.js files.
+# ======================================================================
+
+# ----------------------------------------------------------------------
+# Private input data
+# Customer and sales records are confidential and must never be committed.
+# Only the synthetic generic mapping (Data/fake_generic_mapping.json) is
+# tracked, so generic-group assignments stay stable across clones.
+# ----------------------------------------------------------------------
+/Data/*.csv
+# Temporary file written while the generic mapping is saved atomically.
+/Data/*.tmp
+
+# ----------------------------------------------------------------------
+# Python bytecode and tool caches
+# ----------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ----------------------------------------------------------------------
+# Virtual environments (in the project root or any subdirectory)
+# ----------------------------------------------------------------------
+myenv/
+.venv/
+venv/
+env/
+
+# ----------------------------------------------------------------------
+# Python build and test artifacts
+# ----------------------------------------------------------------------
+build/
+dist/
+*.egg-info/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# ----------------------------------------------------------------------
+# Jupyter notebook checkpoints
+# ----------------------------------------------------------------------
+.ipynb_checkpoints/
+
+# ----------------------------------------------------------------------
+# Node.js packages installed outside web-base44/
+# ----------------------------------------------------------------------
+/node_modules/
+/package-lock.json
+
+# ----------------------------------------------------------------------
+# Local configuration and secrets
+# ----------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.sample
+.claude/settings.local.json
+
+# ----------------------------------------------------------------------
+# Editors and operating systems
+# ----------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ----------------------------------------------------------------------
+# Runtime logs
+# ----------------------------------------------------------------------
+*.log
