@@ -1,0 +1,31 @@
+# Files kept out of the Python Docker build context.
+
+# Private data is mounted at run time, never copied into the image.
+Data/
+
+# The web app has its own image (web-base44/Dockerfile).
+web-base44/
+
+# Virtual environments, caches and build artifacts.
+myenv/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Secrets, version control, editors and logs.
+.env
+.env.*
+.git
+.gitignore
+.vscode/
+.idea/
+.claude/
+*.log

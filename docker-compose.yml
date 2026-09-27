@@ -1,0 +1,33 @@
+# ======================================================================
+# Pharmacy Recommendation System - Docker Compose
+#
+#   docker compose up -d --build        start the website (web)
+#   docker compose run --rm recommender  run main.py on the data in ./Data
+#
+# Settings are read from a .env file next to this file (see .env.example).
+# ======================================================================
+
+services:
+  # Public web demo (web-base44), served by nginx.
+  web:
+    build:
+      context: ./web-base44
+    image: pharmacy-recommendation-web
+    ports:
+      - "${WEB_PORT:-80}:80"
+    restart: unless-stopped
+
+  # Python recommendation engine (command-line jobs, not a web service).
+  # It is in the "tools" profile, so `docker compose up` does not start it;
+  # run it on demand with `docker compose run --rm recommender [command]`.
+  recommender:
+    build:
+      context: .
+    image: pharmacy-recommendation-engine
+    profiles: ["tools"]
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Customers.csv and SalesResult.csv are read from here, and the model
+      # writes fake_generic_mapping.json here, so it must be writable.
+      - ./Data:/app/Data
