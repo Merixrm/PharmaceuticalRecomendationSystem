@@ -21,6 +21,7 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 - [Using the Code as a Library](#using-the-code-as-a-library)
 - [Recommendation Logic](#recommendation-logic)
 - [Evaluation Method](#evaluation-method)
+- [Docker Deployment](#docker-deployment)
 - [Testing](#testing)
 - [Web Demo (web-base44)](#web-demo-web-base44)
 - [Limitations](#limitations)
@@ -44,6 +45,9 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 .
 ├── main.py                        # Entry point: builds the model and runs all demos
 ├── requirements.txt               # Pinned Python dependencies
+├── Dockerfile                     # Python engine image (command-line jobs)
+├── docker-compose.yml             # Website + engine services for deployment
+├── .env.example                   # Template for Docker Compose settings
 ├── src/
 │   ├── config.py                  # Data paths, thresholds, scoring weights, demo inputs
 │   ├── pipeline.py                # Model-building pipeline and shared RecommenderContext
@@ -311,6 +315,57 @@ The synthetic mapping is for development and does not represent real product sim
 - **Homepage:** the model fixed at the end of training predicts each pharmacy's first future invoice. This explicitly uses the training reference date for homepage reminders, which measures future prediction rather than simulating daily model updates. Cross-selling explicitly uses the test invoice date. Neither evaluation calls the live clock.
 - Unknown products remain in the targets, and failing to predict them counts as an error. The output reports `evaluated_cases`, `eligible_cases` and `unknown_targets`.
 - Metrics are averaged across invoices. A hidden product whose generic group is already in the visible basket may be unrecoverable under the policy that excludes duplicate generic groups.
+
+## Docker Deployment
+
+The project can run on any server with Docker and Docker Compose (v2 `docker compose`, or `docker-compose` 1.28+). It defines two services:
+
+| Service | Image built from | What it does |
+| --- | --- | --- |
+| `web` | `web-base44/Dockerfile` | Builds the web demo and serves it with nginx. Starts with `docker compose up` and is reachable from outside at `http://<server-ip>:<WEB_PORT>` |
+| `recommender` | `Dockerfile` | The Python engine. It is a command-line program, not a web service, so it is run on demand and has no port |
+
+### 1. Get the code and settings on the server
+
+```bash
+git clone https://github.com/Merixrm/Recommendation_System.git
+cd Recommendation_System
+cp .env.example .env    # then edit WEB_PORT and TZ if needed
+```
+
+| Variable in `.env` | Default | Meaning |
+| --- | --- | --- |
+| `WEB_PORT` | `80` | Host port the website is published on |
+| `TZ` | `UTC` | Time zone of the timestamps in `SalesResult.csv`, used for live reorder reminders |
+
+### 2. Start the website
+
+```bash
+docker compose up -d --build
+docker compose ps        # web should become "healthy"
+```
+
+Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server has a firewall, allow that port, for example `sudo ufw allow 80/tcp`. The site restarts automatically after a reboot or crash.
+
+### 3. Run the recommendation engine (optional)
+
+Copy `Customers.csv` and `SalesResult.csv` into `Data/` on the server (they are not in Git). `Data/` is mounted into the container, and the engine writes `Data/fake_generic_mapping.json` there.
+
+```bash
+docker compose run --rm recommender                                              # main.py demos
+docker compose run --rm recommender python src/evaluation.py --max-cases 100 --top-n 10
+docker compose run --rm recommender python -m unittest discover -s tests -v       # tests (no CSVs needed)
+```
+
+Charts are rendered off-screen (`MPLBACKEND=Agg`), so nothing blocks.
+
+### Updating and stopping
+
+```bash
+git pull && docker compose up -d --build    # rebuild and restart with the latest code
+docker compose logs -f web                  # view website logs
+docker compose down                         # stop and remove the containers
+```
 
 ## Testing
 

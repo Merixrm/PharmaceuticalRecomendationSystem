@@ -1,0 +1,29 @@
+# Files kept out of the web-base44 Docker build context.
+# Dependencies and the build output are recreated inside the image.
+node_modules
+dist
+dist-ssr
+.vite
+.output
+.wrangler
+
+# Local environment values must not be baked into the image; the image
+# is built in standalone mode.
+.env
+.env.*
+*.local
+base44/.app.jsonc
+
+# Not used by the web app.
+myenv
+.venv
+venv
+
+# Version control, editors, logs and Docker files themselves.
+.git
+.gitignore
+.vscode
+.idea
+*.log
+Dockerfile
+.dockerignore
