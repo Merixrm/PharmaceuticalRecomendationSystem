@@ -19,6 +19,7 @@ The app is built with React and Vite on the [Base44](https://base44.com) platfor
 - [npm Scripts](#npm-scripts)
 - [Demo Data](#demo-data)
 - [Build for Production](#build-for-production)
+- [Run with Docker](#run-with-docker)
 - [Troubleshooting](#troubleshooting)
 - [Docs and Support](#docs-and-support)
 
@@ -65,6 +66,9 @@ web-base44/
 ├── eslint.config.js           # Lint rules
 ├── jsconfig.json              # "@/..." path alias and type-check settings
 ├── components.json            # shadcn/ui generator settings
+├── Dockerfile                 # Production image: Vite build, then nginx
+├── nginx.conf                 # nginx site used by the Docker image
+├── .dockerignore              # Files kept out of the Docker build
 ├── base44/
 │   ├── config.jsonc           # Base44 project config (install/build/serve commands)
 │   └── entities/User.jsonc    # User entity schema (role: admin | user)
@@ -213,7 +217,26 @@ npm run build     # writes the static site to dist/
 npm run preview   # optional: check the build locally
 ```
 
-`dist/` is a static site that any static host can serve. For Base44 hosting, publish from the dashboard as described in [Publish your changes](#publish-your-changes). `dist/` is ignored by Git because every build regenerates it.
+`dist/` is a static site that any static host can serve. For Base44 hosting, publish from the dashboard as described in [Publish your changes](#publish-your-changes). To serve it from your own server, use Docker (see [Run with Docker](#run-with-docker)). `dist/` is ignored by Git because every build regenerates it.
+
+## Run with Docker
+
+This app is the only part of the project that runs in Docker. [`Dockerfile`](Dockerfile) builds the site in two stages:
+
+1. `node:22-slim` installs the exact dependencies from `package-lock.json` (`npm ci`) and runs `npm run build`.
+2. `nginx:stable-alpine` serves `dist/` on port 80 with [`nginx.conf`](nginx.conf). Every path that isn't a file returns `index.html`, so routes such as `/suggestions` work on reload. Files in `/assets/` are cached for a year, and `index.html` is never cached, so a new deployment shows up immediately. A health check requests `/` every 30 seconds.
+
+The image is built in **standalone mode**. [`.dockerignore`](.dockerignore) keeps `.env*` and `*.local` files out of the build, so `VITE_BASE44_APP_ID` is never set in the image. The site runs on the demo data in `src/data/` and needs no backend.
+
+The image is built, pushed and started with `docker-compose.yml` in the project root. Run the commands there, not in `web-base44/`. For the build machine and server steps, see [Docker Deployment](../README.md#docker-deployment) in the main README. In short:
+
+```bash
+cd ..                     # project root, next to docker-compose.yml
+cp .env.example .env      # set IMAGE_TAG and WEB_PORT
+docker compose build      # build the image
+docker compose up -d      # start it: http://localhost:<WEB_PORT>
+docker compose push       # publish it for the server
+```
 
 ## Troubleshooting
 

@@ -45,9 +45,8 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 .
 ├── main.py                        # Entry point: builds the model and runs all demos
 ├── requirements.txt               # Pinned Python dependencies
-├── Dockerfile                     # Python engine image (command-line jobs)
-├── docker-compose.yml             # Website + engine services for deployment
-├── .env.example                   # Template for Docker Compose settings
+├── docker-compose.yml             # Docker: builds, pushes and runs the website (web-base44)
+├── .env.example                   # Template for the Docker Compose settings (.env)
 ├── src/
 │   ├── config.py                  # Data paths, thresholds, scoring weights, demo inputs
 │   ├── pipeline.py                # Model-building pipeline and shared RecommenderContext
@@ -65,11 +64,8 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── fake_generic_mapping.json  # Persistent synthetic generic assignments (tracked)
 │   ├── Customers.csv              # Private: not in Git, supply locally
 │   └── SalesResult.csv            # Private: not in Git, supply locally
-├── Docs/                          # Supporting documentation and original proposal
-└── web-base44/                    # Separate web front-end (Node.js / React)
+└── web-base44/                    # Separate web front-end (Node.js / React), with its Dockerfile
 ```
-
-`Docs/` contains supporting documentation and the original project proposal. The proposal describes the initial goals, not the current implementation.
 
 ## Requirements
 
@@ -82,8 +78,8 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 Clone the repository:
 
 ```bash
-git clone https://github.com/Merixrm/Recommendation_System.git
-cd Recommendation_System
+git clone https://github.com/Merixrm/PharmaceuticalRecomendationSystem.git
+cd PharmaceuticalRecomendationSystem
 ```
 
 Then create the virtual environment from the project root (the directory containing `main.py`).
@@ -318,54 +314,89 @@ The synthetic mapping is for development and does not represent real product sim
 
 ## Docker Deployment
 
-The project can run on any server with Docker and Docker Compose (v2 `docker compose`, or `docker-compose` 1.28+). It defines two services:
+Docker is used **only for the website** (`web-base44/`). The Python engine is not dockerized; run it locally as described in [Usage](#usage).
 
-| Service | Image built from | What it does |
-| --- | --- | --- |
-| `web` | `web-base44/Dockerfile` | Builds the web demo and serves it with nginx. Starts with `docker compose up` and is reachable from outside at `http://<server-ip>:<WEB_PORT>` |
-| `recommender` | `Dockerfile` | The Python engine. It is a command-line program, not a web service, so it is run on demand and has no port |
+[`web-base44/Dockerfile`](web-base44/Dockerfile) builds the static site with Vite in standalone mode and serves it with nginx on port 80. The site uses its own demo data (`web-base44/src/data/`), so the container doesn't need the Python engine, the files in `Data/` or a backend.
 
-### 1. Get the code and settings on the server
+The image, `cr.samiansoft.com/pharmacuticalrs-web:<IMAGE_TAG>`, is built on one machine, pushed to the registry and pulled on the server. [`docker-compose.yml`](docker-compose.yml) covers both steps. You need Docker with Docker Compose v2 (`docker compose`).
+
+| File | Purpose |
+| --- | --- |
+| [`docker-compose.yml`](docker-compose.yml) | The `web` service: image name and tag, host port, restart policy |
+| [`.env.example`](.env.example) | Template for the `.env` settings file |
+| [`web-base44/Dockerfile`](web-base44/Dockerfile) | Two-stage build: Node builds `dist/`, nginx serves it |
+| [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, caching, gzip |
+| [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
+
+### Settings (`.env`)
+
+Both machines read their settings from `.env` next to `docker-compose.yml`. `.env` is ignored by Git.
 
 ```bash
-git clone https://github.com/Merixrm/Recommendation_System.git
-cd Recommendation_System
-cp .env.example .env    # then edit WEB_PORT and TZ if needed
+cp .env.example .env    # then edit the values
 ```
 
-| Variable in `.env` | Default | Meaning |
+| Variable in `.env` | Example | Meaning |
 | --- | --- | --- |
+| `IMAGE_TAG` | `1.0.0` | Version of the image to build, push and run. Required. Use a new value for every build that changes the website |
 | `WEB_PORT` | `80` | Host port the website is published on |
-| `TZ` | `UTC` | Time zone of the timestamps in `SalesResult.csv`, used for live reorder reminders |
 
-### 2. Start the website
-
-```bash
-docker compose up -d --build
-docker compose ps        # web should become "healthy"
-```
-
-Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server has a firewall, allow that port, for example `sudo ufw allow 80/tcp`. The site restarts automatically after a reboot or crash.
-
-### 3. Run the recommendation engine (optional)
-
-Copy `Customers.csv` and `SalesResult.csv` into `Data/` on the server (they are not in Git). `Data/` is mounted into the container, and the engine writes `Data/fake_generic_mapping.json` there.
+Both machines must be logged in to the registry:
 
 ```bash
-docker compose run --rm recommender                                              # main.py demos
-docker compose run --rm recommender python src/evaluation.py --max-cases 100 --top-n 10
-docker compose run --rm recommender python -m unittest discover -s tests -v       # tests (no CSVs needed)
+docker login cr.samiansoft.com
 ```
 
-Charts are rendered off-screen (`MPLBACKEND=Agg`), so nothing blocks.
+### 1. Build and push the image (build machine)
+
+After changing the website, raise `IMAGE_TAG` in `.env`, then run:
+
+```bash
+docker compose build
+docker compose push
+```
+
+The build downloads the `node:22-slim` and `nginx:stable-alpine` base images from Docker Hub and the npm packages from the npm registry, so the build machine needs access to both. The server only pulls the finished image, so it doesn't need them.
+
+To check the image locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`.
+
+### 2. Start the website (server)
+
+The server needs only `docker-compose.yml` and `.env`. Cloning the repository is the simplest way to get them:
+
+```bash
+git clone https://github.com/Merixrm/PharmaceuticalRecomendationSystem.git
+cd PharmaceuticalRecomendationSystem
+cp .env.example .env         # set IMAGE_TAG to the pushed version, and WEB_PORT
+docker compose up -d         # pulls the image and starts the website
+docker compose ps            # web should become "healthy" within about 30 seconds
+sudo systemctl enable docker # start Docker, and so the website, after a reboot
+```
+
+Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server has a firewall, allow that port, for example `sudo ufw allow 80/tcp`. With `restart: unless-stopped`, the website restarts after a crash or a reboot, unless it was stopped with `docker compose stop` or `docker compose down`.
+
+If the image can't be pulled (for example because the server isn't logged in to the registry), Compose builds it from `web-base44/` instead. That build needs Docker Hub and npm access.
 
 ### Updating and stopping
 
 ```bash
-git pull && docker compose up -d --build    # rebuild and restart with the latest code
-docker compose logs -f web                  # view website logs
-docker compose down                         # stop and remove the containers
+git pull                   # latest docker-compose.yml and .env.example
+# set IMAGE_TAG in .env to the new version
+docker compose up -d       # pulls the new image and replaces the container
+docker compose logs -f web # view website logs
+docker compose down        # stop and remove the container
 ```
+
+### Docker troubleshooting
+
+| Problem | Cause and fix |
+| --- | --- |
+| `required variable IMAGE_TAG is missing a value` | There is no `.env` file, or it has no `IMAGE_TAG`. Run `cp .env.example .env` next to `docker-compose.yml`. |
+| `unauthorized` or `denied` when pushing | Run `docker login cr.samiansoft.com`. The repository `pharmacuticalrs-web` must exist in the registry, or you must be allowed to create it. |
+| The server starts building the image (`Building`, `npm ci`) instead of pulling it | The pull failed: the server isn't logged in to the registry, or `IMAGE_TAG` in `.env` doesn't match a pushed tag. Press Ctrl+C, fix the login or the tag, then run `docker compose up -d` again. |
+| `port is already allocated` or `address already in use` | Another program uses `WEB_PORT`. Stop it, or set a different `WEB_PORT` in `.env`. |
+| The site doesn't open from other computers | Allow `WEB_PORT` in the server firewall, and use the server's IP address, not `localhost`. |
+| Changes don't appear after `docker compose up -d` | The image wasn't rebuilt under a new tag. Raise `IMAGE_TAG`, then build, push and run `docker compose up -d` again. |
 
 ## Testing
 
@@ -382,6 +413,7 @@ The tests use small, independent datasets and don't require the customer or sale
 - It runs on its own **static demo data** (`web-base44/src/data/`) and does not call or import the Python code.
 - It has its own dependencies (`package.json`), its own `.gitignore` and its own setup instructions. See [`web-base44/README.md`](web-base44/README.md).
 - Python's `requirements.txt` does not apply to it.
+- It is the only part of the project that runs in Docker. See [Docker Deployment](#docker-deployment).
 
 ## Limitations
 
