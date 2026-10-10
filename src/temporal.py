@@ -6,7 +6,11 @@ from threading import RLock
 import numpy as np
 import pandas as pd
 
-from config import MIN_REORDER_PATTERN_SAMPLES, MIN_REORDER_REGULARITY
+from config import (
+    MAX_REORDER_OVERDUE_CYCLES,
+    MIN_REORDER_PATTERN_SAMPLES,
+    MIN_REORDER_REGULARITY,
+)
 from data_preparation import clean_sales, load_sales
 
 
@@ -14,9 +18,10 @@ from data_preparation import clean_sales, load_sales
 # Building reorder statistics from train data
 # ---------------------------------------------------------------------------
 
-# Learn each generic's reorder cycle from every pharmacy's purchase gaps pooled
-# together, then apply it to any pharmacy that has bought the generic at least once.
-def build_reorder_stats(train_data: pd.DataFrame, item_column="ProductMain_ID") -> dict:
+# Learn each pharmacy's own reorder cycle for every generic it buys repeatedly.
+def build_reorder_stats(train_data: pd.DataFrame, item_column="ProductMain_ID",
+                        min_samples=MIN_REORDER_PATTERN_SAMPLES,
+                        min_regularity=MIN_REORDER_REGULARITY) -> dict:
     required = {"MainAccount_ID", item_column, "CreateDate"}
     if not required.issubset(train_data.columns):
         raise ValueError(f"train_data must contain columns: {required}")
@@ -29,29 +34,20 @@ def build_reorder_stats(train_data: pd.DataFrame, item_column="ProductMain_ID") 
     # A gap is only meaningful between one pharmacy's own consecutive purchases.
     purchases["gap_days"] = purchases.groupby(keys, sort=False)["CreateDate"].diff().dt.days
 
-    # Per-pharmacy purchase history: informational only, no longer a threshold.
-    per_pharmacy = purchases.groupby(keys, sort=False).agg(
+    gaps = purchases.groupby(keys, sort=False)["gap_days"]
+    summary = purchases.groupby(keys, sort=False).agg(
         last_purchase_date=("CreateDate", "max"),
         n_purchases=("CreateDate", "size"),
     )
-
-    # Cross-pharmacy pattern: pool every pharmacy's gaps per generic so the
-    # learned reorder cycle reflects the population, not one thin history.
-    item_gaps = purchases.groupby(item_column, sort=False)["gap_days"]
-    pattern = item_gaps.agg(expected_reorder_interval="median",
-                            mean_gap="mean", gap_samples="count")
-    pattern["std_gap"] = item_gaps.std(ddof=0)
-    pattern["regularity_score"] = (1 - pattern["std_gap"] / pattern["mean_gap"]).clip(0, 1)
-    # A chaotic reorder cycle is not a reliable signal to interrupt a pharmacy
-    # with, so it is dropped here rather than merely scored low downstream.
-    pattern = pattern[pattern["gap_samples"].ge(MIN_REORDER_PATTERN_SAMPLES)
-                      & pattern["expected_reorder_interval"].gt(0)
-                      & pattern["regularity_score"].ge(MIN_REORDER_REGULARITY)]
-
-    summary = per_pharmacy.join(
-        pattern[["expected_reorder_interval", "regularity_score"]],
-        on=item_column, how="inner",
-    )
+    summary["expected_reorder_interval"] = gaps.median()
+    summary["gap_samples"] = gaps.count()
+    mean_gap = gaps.mean()
+    summary["regularity_score"] = (1 - gaps.std(ddof=0) / mean_gap).clip(0, 1)
+    # Too few purchases or too erratic timing is not a reliable signal to
+    # interrupt a pharmacy with, so such pairs never produce a reminder.
+    summary = summary[summary["gap_samples"].ge(min_samples)
+                      & summary["expected_reorder_interval"].gt(0)
+                      & summary["regularity_score"].ge(min_regularity)]
     return summary[["last_purchase_date", "expected_reorder_interval",
                     "regularity_score", "n_purchases"]].to_dict("index")
 
@@ -153,7 +149,8 @@ class ReorderRecommender:
     def __init__(self, ctx):
         self.ctx = ctx
 
-    # Return every due item; declining scores never hide overdue reminders.
+    # Return every item that is due and not overdue by more than
+    # MAX_REORDER_OVERDUE_CYCLES intervals; the reorder score does not hide any.
     def recommend(self, pharmacy_id, as_of_date=None, excluded_generics=(), *, live=None):
         date = resolve_request_date(self.ctx.reference_date, as_of_date)
         use_live = as_of_date is None if live is None else live
@@ -169,7 +166,8 @@ class ReorderRecommender:
             if interval <= 0:
                 continue
             due_date = stats["last_purchase_date"] + pd.Timedelta(days=interval)
-            if date < due_date:
+            expiry_date = due_date + pd.Timedelta(days=interval * MAX_REORDER_OVERDUE_CYCLES)
+            if not due_date <= date <= expiry_date:
                 continue
             product = self.ctx.product_graph_ranker.select_product(pharmacy_id, generic)
             if product is None:

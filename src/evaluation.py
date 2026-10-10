@@ -71,11 +71,13 @@ def ranking_metrics(predicted, relevant, k):
             "ndcg_at_k": dcg / ideal if ideal else 0.0}
 
 
-# Evaluate a frozen model on masked future baskets and each pharmacy's first future invoice.
-def evaluate_holdout(artifacts, top_n=10, max_cases=None, seed=42):
-    if top_n <= 0 or (max_cases is not None and max_cases <= 0):
-        raise ValueError("top_n and max_cases must be positive.")
+# Build seeded held-out cases: masked future baskets and each pharmacy's first future invoice.
+def holdout_cases(artifacts, max_cases=None, seed=42):
+    if max_cases is not None and max_cases <= 0:
+        raise ValueError("max_cases must be positive.")
     test = artifacts["test_data"]
+    if test.empty:
+        raise ValueError("No held-out invoices; build the pipeline with holdout=True.")
     invoices = test.groupby("SalesOrders_ID").agg(
         pharmacy=("MainAccount_ID", "first"),
         date=("CreateDate", "min"),
@@ -84,43 +86,68 @@ def evaluate_holdout(artifacts, top_n=10, max_cases=None, seed=42):
     eligible_cross = invoices[invoices["products"].map(len).ge(2)]
     eligible_home = invoices.drop_duplicates("pharmacy")
     rng = random.Random(seed)
-    rows = []
-    summaries = []
-    known = set(artifacts["product_to_generic"])
-    for task, cases in (("cross_selling", eligible_cross), ("homepage", eligible_home)):
-        eligible_count = len(cases)
-        if max_cases is not None and len(cases) > max_cases:
-            cases = cases.sample(n=max_cases, random_state=seed).sort_values("date", kind="stable")
-        for invoice_id, case in cases.iterrows():
+    cases = []
+    eligible = {}
+    for task, task_cases in (("cross_selling", eligible_cross), ("homepage", eligible_home)):
+        eligible[task] = len(task_cases)
+        if max_cases is not None and len(task_cases) > max_cases:
+            task_cases = task_cases.sample(n=max_cases, random_state=seed).sort_values("date", kind="stable")
+        for invoice_id, case in task_cases.iterrows():
             products = list(case["products"])
             if task == "cross_selling":
                 rng.shuffle(products)
                 split = max(1, len(products) // 2)
                 visible, targets = products[:split], products[split:]
-                recommendations = artifacts["recommender"].cross_selling_recommend_products(
-                    case["pharmacy"], visible, top_n, as_of_date=case["date"])
             else:
-                targets = products
-                recommendations = artifacts["homepage"].homepage_recommend_products(
-                    case["pharmacy"], top_n, as_of_date=artifacts["homepage"].ctx.reference_date)
-            # Fixed-K metrics cover the first K displayed entries; reminders may exceed K.
-            predicted = [r["selected_product_id"] for r in recommendations]
-            due_count = sum(r["recommendation_type"] == "reorder" for r in recommendations)
-            rows.append({"task": task, "invoice_id": invoice_id,
-                         "target_count": len(targets),
-                         "unknown_target_count": len(set(targets) - known),
-                         "recommendation_count": len(predicted),
-                         "reorder_count": due_count,
-                         **ranking_metrics(predicted, targets, top_n)})
+                visible, targets = [], products
+            cases.append({"task": task, "invoice_id": invoice_id, "pharmacy": case["pharmacy"],
+                          "date": case["date"], "visible": visible, "targets": targets})
+    return cases, {"eligible": eligible,
+                   "skipped_singletons": len(invoices) - len(eligible_cross)}
+
+
+# Return a case's displayed recommendations: cross-selling at the invoice date,
+# homepage at the training reference date (the model frozen at the end of training).
+def recommend_case(artifacts, case, top_n):
+    if case["task"] == "cross_selling":
+        return artifacts["recommender"].cross_selling_recommend_products(
+            case["pharmacy"], case["visible"], top_n, as_of_date=case["date"])
+    return artifacts["homepage"].homepage_recommend_products(
+        case["pharmacy"], top_n, as_of_date=artifacts["homepage"].ctx.reference_date)
+
+
+# Average the ranking metrics of a set of case result rows.
+def mean_metrics(rows):
+    return {key: float(np.mean([r[key] for r in rows])) if rows else float("nan")
+            for key in ("precision_at_k", "recall_at_k", "hit_rate_at_k", "ndcg_at_k")}
+
+
+# Evaluate a frozen model on masked future baskets and each pharmacy's first future invoice.
+def evaluate_holdout(artifacts, top_n=10, max_cases=None, seed=42):
+    if top_n <= 0 or (max_cases is not None and max_cases <= 0):
+        raise ValueError("top_n and max_cases must be positive.")
+    cases, info = holdout_cases(artifacts, max_cases, seed)
+    known = set(artifacts["product_to_generic"])
+    rows = []
+    for case in cases:
+        recommendations = recommend_case(artifacts, case, top_n)
+        # Fixed-K metrics cover the first K displayed entries; reminders may exceed K.
+        predicted = [r["selected_product_id"] for r in recommendations]
+        rows.append({"task": case["task"], "invoice_id": case["invoice_id"],
+                     "target_count": len(case["targets"]),
+                     "unknown_target_count": len(set(case["targets"]) - known),
+                     "recommendation_count": len(predicted),
+                     "reorder_count": sum(r["recommendation_type"] == "reorder" for r in recommendations),
+                     **ranking_metrics(predicted, case["targets"], top_n)})
+    summaries = []
+    for task in ("cross_selling", "homepage"):
         task_rows = [r for r in rows if r["task"] == task]
-        metrics = {key: float(np.mean([r[key] for r in task_rows])) if task_rows else float("nan")
-                   for key in ("precision_at_k", "recall_at_k", "hit_rate_at_k", "ndcg_at_k")}
-        summaries.append({"task": task, "k": top_n, "eligible_cases": eligible_count,
+        summaries.append({"task": task, "k": top_n, "eligible_cases": info["eligible"][task],
                           "evaluated_cases": len(task_rows),
-                          "skipped_singletons": len(invoices) - len(eligible_cross) if task == "cross_selling" else 0,
+                          "skipped_singletons": info["skipped_singletons"] if task == "cross_selling" else 0,
                           "displayed_reorders": sum(r["reorder_count"] for r in task_rows),
                           "unknown_targets": sum(r["unknown_target_count"] for r in task_rows),
-                          **metrics})
+                          **mean_metrics(task_rows)})
     return {"summary": pd.DataFrame(summaries), "cases": pd.DataFrame(rows)}
 
 
@@ -133,5 +160,5 @@ if __name__ == "__main__":
                         help="Seeded sample size per task; omitted means all eligible cases.")
     parser.add_argument("--top-n", type=int, default=10)
     args = parser.parse_args()
-    artifacts = build_pipeline(verbose=False)
+    artifacts = build_pipeline(verbose=False, holdout=True)
     print(evaluate_holdout(artifacts, args.top_n, args.max_cases)["summary"].to_string(index=False))

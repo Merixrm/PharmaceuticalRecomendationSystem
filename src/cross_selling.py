@@ -5,16 +5,19 @@ from collections import defaultdict
 import numpy as np
 
 from config import NEIGHBOR_WEIGHT, RULE_WEIGHT, SELF_WEIGHT
+
+DEFAULT_WEIGHTS = {"rule": RULE_WEIGHT, "self": SELF_WEIGHT, "neighbor": NEIGHBOR_WEIGHT}
 from temporal import ReorderRecommender, resolve_request_date
 
 
 # Rank regular suggestions and prepend independent due reorder reminders.
 class CrossSellingRecommender:
 
-    # Attach the shared recommendation context.
-    def __init__(self, ctx):
+    # Attach the shared recommendation context and the regular blend weights.
+    def __init__(self, ctx, weights=None):
         self.ctx = ctx
         self.reorder = ReorderRecommender(ctx)
+        self.weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
 
     # Normalize numeric product IDs and map them to unique generic IDs.
     def _to_generic_basket(self, basket):
@@ -104,35 +107,30 @@ class CrossSellingRecommender:
         scores = {g: self._self_score(pharmacy_id, g) for g in candidates}
         return sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:max(0, top_n)]
 
-    # Return all due reminders followed by up to top_n nonduplicate regular suggestions.
-    def cross_selling_recommend_products(
-        self, pharmacy_id, current_basket, top_n=10, as_of_date=None
-    ):
-        basket = self._to_generic_basket(current_basket)
-        reference_date = resolve_request_date(self.ctx.reference_date, as_of_date)
+    # Score every regular candidate generic by source, excluding the given generics.
+    def regular_candidates(self, pharmacy_id, basket, excluded=()):
         association = self._association_candidates(basket)
-        reorder = self.reorder.recommend(
-            pharmacy_id, reference_date, basket, live=as_of_date is None)
-        due_generics = {row["generic_id"] for row in reorder}
         own, nearby = self._history_candidates(pharmacy_id, basket)
-        candidates = (set(association) | own | nearby) - due_generics
-        ranked = []
+        return {
+            generic_id: {
+                "rule": association.get(generic_id, 0.0),
+                "self": self._self_score(pharmacy_id, generic_id),
+                "neighbor": self._neighbor_score(pharmacy_id, generic_id),
+            }
+            for generic_id in (set(association) | own | nearby) - set(excluded)
+        }
 
-        for generic_id in candidates:
-            rule_score = association.get(generic_id, 0.0)
-            self_score = self._self_score(pharmacy_id, generic_id)
-            neighbor_score = self._neighbor_score(pharmacy_id, generic_id)
-            generic_score = (
-                RULE_WEIGHT * rule_score
-                + SELF_WEIGHT * self_score
-                + NEIGHBOR_WEIGHT * neighbor_score
-            )
+    # Blend candidate source scores with the current weights and select products.
+    def rank_regular(self, pharmacy_id, candidates, top_n=10):
+        ranked = []
+        for generic_id, components in candidates.items():
+            generic_score = sum(self.weights[name] * value for name, value in components.items())
             sources = []
-            if self_score > 0:
+            if components["self"] > 0:
                 sources.append("self")
-            if neighbor_score > 0:
+            if components["neighbor"] > 0:
                 sources.append("neighbor")
-            if generic_id in association:
+            if components["rule"] > 0:
                 sources.append("association")
             ranked.append(
                 {
@@ -141,11 +139,7 @@ class CrossSellingRecommender:
                     "source": sources,
                     "recommendation_type": "regular",
                     "is_mandatory": False,
-                    "generic_scores": {
-                        "rule": rule_score,
-                        "self": self_score,
-                        "neighbor": neighbor_score,
-                    },
+                    "generic_scores": dict(components),
                 }
             )
 
@@ -157,4 +151,16 @@ class CrossSellingRecommender:
             product = self.ctx.product_graph_ranker.select_product(pharmacy_id, row["generic_id"])
             if product is not None:
                 resolved.append({**row, **product})
-        return reorder + resolved
+        return resolved
+
+    # Return all due reminders followed by up to top_n nonduplicate regular suggestions.
+    def cross_selling_recommend_products(
+        self, pharmacy_id, current_basket, top_n=10, as_of_date=None
+    ):
+        basket = self._to_generic_basket(current_basket)
+        reference_date = resolve_request_date(self.ctx.reference_date, as_of_date)
+        reorder = self.reorder.recommend(
+            pharmacy_id, reference_date, basket, live=as_of_date is None)
+        due_generics = {row["generic_id"] for row in reorder}
+        candidates = self.regular_candidates(pharmacy_id, basket, due_generics)
+        return reorder + self.rank_regular(pharmacy_id, candidates, top_n)

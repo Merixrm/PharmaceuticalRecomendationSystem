@@ -5,7 +5,7 @@ A purchase recommendation engine for pharmacies that order from a pharmaceutical
 - **Cross-selling:** complementary products for the pharmacy's current shopping basket.
 - **Homepage:** personalized product suggestions for a pharmacy's landing page.
 
-Both outputs also include **reorder reminders**, which are generics the pharmacy is due to buy again based on the reorder cycle learned from all pharmacies.
+Both outputs also include **reorder reminders**, which are generics the pharmacy is due to buy again based on its own reorder cycle.
 
 The repository also contains **`web-base44/`**, a separate web front-end that demonstrates the recommendations in a pharmacy ordering interface (see [Web Demo](#web-demo-web-base44)).
 
@@ -35,7 +35,7 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 | Pharmacy history | Invoice frequency of each generic for the pharmacy | `src/cross_selling.py`, `src/homepage.py` |
 | Neighbor history | Purchases of pharmacies within 1 km (haversine BallTree) | `src/geospatial.py` |
 | Global popularity | Distinct-invoice purchase counts across all pharmacies | `src/homepage.py` |
-| Reorder reminders | Pooled median purchase gap per generic, gated by regularity | `src/temporal.py` |
+| Reorder reminders | Each pharmacy's own median purchase gap per generic | `src/temporal.py` |
 | Product selection | Picks one product per generic group from preference and popularity signals | `src/products.py` |
 | Evaluation | Precision, Recall, HitRate and NDCG at K on a chronological hold-out | `src/evaluation.py` |
 
@@ -57,9 +57,11 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── products.py                # Synthetic generic mapping and product selection
 │   ├── cross_selling.py           # Basket (cross-selling) recommender
 │   ├── homepage.py                # Homepage recommender
-│   └── evaluation.py              # Source explanations and hold-out evaluation CLI
+│   ├── evaluation.py              # Source explanations and hold-out evaluation CLI
+│   └── tuning.py                  # Scoring-weight tuning CLI (validation/test pharmacies)
 ├── tests/
-│   └── test_recommendation.py     # Regression tests (use small in-memory fixtures)
+│   ├── test_recommendation.py     # Regression tests (use small in-memory fixtures)
+│   └── test_tuning.py             # Tests of the weight tuning
 ├── Data/
 │   ├── fake_generic_mapping.json  # Persistent synthetic generic assignments (tracked)
 │   ├── Customers.csv              # Private: not in Git, supply locally
@@ -138,7 +140,7 @@ Example rows:
 1002,140300947,31376,5,2024-03-02 09:00:00
 ```
 
-Sales must span more than one timestamp for the temporal train/test split.
+For the evaluation (`holdout=True`), sales must span more than one timestamp so they can be split by time.
 
 ### `Data/fake_generic_mapping.json`
 
@@ -152,7 +154,7 @@ A tracked file that maps each product ID to a **synthetic** generic group (for e
 ./myenv/bin/python main.py
 ```
 
-This builds the training pipeline, prints exploratory data analysis and shows charts. It then prints example recommendations from the association rules, pharmacy history and neighbors, followed by the combined cross-selling and homepage outputs. If a chart window pauses execution, close it to continue.
+This builds the model on all available invoices, prints exploratory data analysis and shows charts. It then prints example recommendations from the association rules, pharmacy history and neighbors, followed by the combined cross-selling and homepage outputs. If a chart window pauses execution, close it to continue.
 
 On a terminal or server without a graphical display (Linux/macOS), use:
 
@@ -182,7 +184,31 @@ Evaluate all eligible cases (this may take longer):
 | `--top-n K` | `10` | Number of regular recommendations requested and the K used by the metrics |
 | `--help` | | Show all options |
 
-The command builds the model and prints a summary table of held-out metrics for the `cross_selling` and `homepage` tasks.
+The command builds a separate model with `build_pipeline(holdout=True)`, which trains only on the earlier invoices (see `TEMPORAL_SPLIT_RATIO`) and keeps the later ones as unseen test data. It then prints a summary table of held-out metrics for the `cross_selling` and `homepage` tasks.
+
+### Tune the scoring weights
+
+The blend weights in `src/config.py` (cross-selling, homepage and product selection) can be chosen from data instead of by hand:
+
+```bash
+./myenv/bin/python src/tuning.py --max-cases 1000 --step 0.1
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--max-cases N` | `1000` | Seeded sample size **per task** of held-out cases |
+| `--top-n K` | `10` | Number of regular recommendations and the K of the metrics |
+| `--step S` | `0.1` | Grid step of the weights (must divide 1); smaller is finer but slower |
+
+How it works:
+
+1. It builds the evaluation model (`holdout=True`) and the same held-out cases as the evaluation.
+2. The cases are split **by pharmacy** into two halves: **validation** and **test**. No pharmacy is in both.
+3. On the validation half it tries every weight combination on the grid (each blend sums to 1) and keeps the one with the highest mean NDCG@K. The current weights win ties, so they only change for a real improvement. The cross-selling and homepage blends are tuned first, then the product selection weights shared by both.
+4. It prints the metrics of the current and the tuned weights on **both** halves. Only the test half shows whether the improvement is real: it played no part in choosing the weights.
+5. It prints the suggested settings. Nothing is written automatically; copy them into `src/config.py` if the test half confirms the improvement.
+
+Rerun the tuning whenever the data changes substantially, in particular once real generic groups replace the synthetic ones: weights tuned on the synthetic groups do not carry over.
 
 ### Use individual modules
 
@@ -200,12 +226,13 @@ All settings live in [`src/config.py`](src/config.py).
 | `RULE_MIN_CONFIDENCE` / `RULE_MIN_LIFT` | `0.4` / `1.2` | Association-rule filters |
 | `GENERIC_ID_SEED` / `GENERIC_PRODUCTS_PER_GROUP` | `42` / `3` | Synthetic generic grouping of new products |
 | `RECENT_PREFERENCE_DAYS` | `90` | Window for the recent-preference product signal |
-| `PHARMACY_PREFERENCE_WEIGHT`, `RECENT_PREFERENCE_WEIGHT`, `LOCAL_POPULARITY_WEIGHT`, `GLOBAL_POPULARITY_WEIGHT` | `0.40`, `0.25`, `0.20`, `0.15` | Product selection within a generic |
-| `TEMPORAL_SPLIT_RATIO` | `0.8` | Fraction of the **date range** used for training |
-| `MIN_REORDER_PATTERN_SAMPLES` | `2` | Minimum pooled purchase gaps before a generic's reorder cycle is trusted |
-| `MIN_REORDER_REGULARITY` | `0.5` | Minimum pooled regularity for a generic to produce reminders |
-| `RULE_WEIGHT`, `SELF_WEIGHT`, `NEIGHBOR_WEIGHT` | `0.3125`, `0.375`, `0.3125` | Cross-selling blend (sums to 1) |
-| `SELF_HOME_WEIGHT`, `NEIGHBOR_HOME_WEIGHT`, `POPULARITY_HOME_WEIGHT` | `0.25`, `0.60`, `0.15` | Homepage blend (sums to 1) |
+| `PHARMACY_PREFERENCE_WEIGHT`, `RECENT_PREFERENCE_WEIGHT`, `LOCAL_POPULARITY_WEIGHT`, `GLOBAL_POPULARITY_WEIGHT` | `0.20`, `0.20`, `0.30`, `0.30` | Product selection within a generic |
+| `TEMPORAL_SPLIT_RATIO` | `0.8` | Fraction of the **date range** used for training in evaluation (`holdout=True`) only |
+| `MIN_REORDER_PATTERN_SAMPLES` | `3` | Minimum purchase gaps of the pharmacy's own (purchases − 1) before its cycle for a generic is trusted |
+| `MIN_REORDER_REGULARITY` | `0.0` | Minimum regularity of the pharmacy's cycle; `0` disables the filter |
+| `MAX_REORDER_OVERDUE_CYCLES` | `1` | Further intervals after the due date during which a reminder is still shown |
+| `RULE_WEIGHT`, `SELF_WEIGHT`, `NEIGHBOR_WEIGHT` | `0.70`, `0.10`, `0.20` | Cross-selling blend (sums to 1) |
+| `SELF_HOME_WEIGHT`, `NEIGHBOR_HOME_WEIGHT`, `POPULARITY_HOME_WEIGHT` | `0.60`, `0.00`, `0.40` | Homepage blend (sums to 1) |
 | `DEMO_PHARMACY_ID`, `DEMO_BASKET` | | Inputs used by `main.py` demos |
 
 ## Using the Code as a Library
@@ -236,6 +263,8 @@ print(home)
 
 `build_pipeline()` returns a dictionary of artifacts. The most useful entries are `recommender` (a `CrossSellingRecommender`), `homepage` (a `HomepageRecommender`), `train_data`, `test_data`, `rules`, `neighbor_dict` and `product_to_generic`.
 
+By default the model is trained on **all** invoices, so recommendations use the most recent purchases and every known product; `test_data` is then empty and `cutoff_date` is `None`. Pass `holdout=True` only for evaluation: the model is then trained on the earlier invoices and the later ones are returned as `test_data` for `evaluate_holdout()`.
+
 Both methods accept an optional `as_of_date`. Without it the call is **live**; with it the call is **historical** (see [Live and historical mode](#live-and-historical-mode)).
 
 ### Output format
@@ -263,7 +292,7 @@ Additional fields on `reorder` items: `due_date`, `last_purchase_date`, `expecte
 
 **Live calls** (no `as_of_date`) read the system clock on every request and check the configured sales CSV:
 
-- The first call reads the complete positive purchase history, including purchases after the training cutoff. Appended or corrected sales trigger a refresh. Both engines share the cache.
+- The first call reads the complete positive purchase history, including purchases made after the model was built. Appended or corrected sales trigger a refresh. Both engines share the cache.
 - Last purchase dates and median intervals are recomputed for known generics, so new purchases move reminders forward without retraining the regular recommendations.
 - Future-dated rows are ignored until their timestamp arrives.
 - Missing, unreadable or concurrently modified files raise an explicit error rather than silently serving stale reminders. Update the CSV atomically where possible.
@@ -275,30 +304,30 @@ In both modes:
 
 - New product IDs absent from the model's generic mapping are excluded until the model is rebuilt. New purchases of known products and new pharmacies are supported.
 - Naive timestamps follow the server's local time; timezone-aware histories use their timezone.
-- Qty handling and the train/test split are the same.
+- Qty handling is the same.
 
 Single-source functions (`fp_growth_based_recommendations`, `self_recommend_products`, `neighbor_recommend_products`) and the explanation tables in `src/evaluation.py` also work at the generic-group level. These explanations are not quality metrics.
 
 ## Recommendation Logic
 
 1. **Cleaning.** Duplicate rows, invalid identifiers or dates, and invalid or nonpositive quantities are removed before use. The model represents positive purchases; it does not offset returns against earlier purchases.
-2. **Chronological split.** Invoices are split by time. The cutoff is the start of the date range plus 80% of its duration, rather than 80% of rows or invoices. Each invoice must have a single timestamp. Data with only one timestamp is rejected with an explicit error.
-3. **Training-only statistics.** Regular recommendation statistics, association rules, product preferences and historical reorder patterns are built only from training data. Live reorder reminders use the latest available sales separately. Single-product invoices and infrequent products remain in the history; the FP-Growth support threshold controls the frequency required for pattern extraction.
+2. **Chronological split (evaluation only).** With `holdout=True`, invoices are split by time; the default serving model is trained on all of them. The cutoff is the start of the date range plus 80% of its duration, rather than 80% of rows or invoices. Each invoice must have a single timestamp. Data with only one timestamp is rejected with an explicit error.
+3. **Training-only statistics.** Regular recommendation statistics, association rules, product preferences and historical reorder patterns are built only from training data (all invoices by default, the earlier ones with `holdout=True`). Live reorder reminders use the latest available sales separately. Single-product invoices and infrequent products remain in the history; the FP-Growth support threshold controls the frequency required for pattern extraction.
 4. **Synthetic generic groups.** Generic groups are **deliberately synthetic** until real metadata is available. Products are shuffled with a fixed seed and grouped three at a time. The mapping is stored in `Data/fake_generic_mapping.json`. New products receive new groups without changing existing assignments, and changing the seed doesn't change groups that are already registered. Keep this file between runs for stability. Only training products can be recommended, even if the registry contains additional products.
 5. **Cross-selling score.** Regular cross-selling combines three normalized sources:
-   - association rules (weight 0.3125): the strongest applicable rule's `confidence × log(1 + lift)`, divided by the maximum over all rules
-   - pharmacy history (weight 0.375): the generic's invoice count relative to the pharmacy's most frequent generic
-   - neighbor history (weight 0.3125): the fraction of nearby pharmacies that bought the generic
+   - association rules (weight 0.70): the strongest applicable rule's `confidence × log(1 + lift)`, divided by the maximum over all rules
+   - pharmacy history (weight 0.10): the generic's invoice count relative to the pharmacy's most frequent generic
+   - neighbor history (weight 0.20): the fraction of nearby pharmacies that bought the generic
 
-   These weights keep the earlier relative proportions after reorder was removed from the blend. Generic groups already in the basket are excluded.
-6. **Homepage score.** Homepage recommendations combine pharmacy history (0.25), neighbor history (0.60) and overall popularity (0.15). Purchase frequency is measured by distinct invoices.
+   The weights were chosen with `src/tuning.py` (see [Tune the scoring weights](#tune-the-scoring-weights)) on the synthetic generic groups. Generic groups already in the basket are excluded.
+6. **Homepage score.** Homepage recommendations combine pharmacy history (0.60), neighbor history (0.00) and overall popularity (0.40), as chosen with `src/tuning.py`. Neighbor history is kept as a source, so a retuning can bring it back. Purchase frequency is measured by distinct invoices.
 7. **Generic first, then product.** Both outputs rank generic groups first, then select one product from each group. Product selection uses historical preference, purchases in the last 90 days of training, local popularity and overall popularity. The product selection score does not change the generic ranking.
 8. **Reorder reminders.** Reorder is an independent reminder component shared by both engines:
-   - A generic's reorder cycle is learned once, across the whole population. Every pharmacy's purchase gaps for that generic are pooled, and the pooled **median gap** becomes the generic's expected reorder interval.
-   - The pooled **regularity score** is `1 − std(gaps) / mean(gaps)`, clipped to [0, 1].
-   - A generic qualifies only if its pool has at least `MIN_REORDER_PATTERN_SAMPLES` gaps, a positive median **and** a regularity score of at least `MIN_REORDER_REGULARITY`. A generic whose timing is too chaotic never produces a reminder for any pharmacy, so regularity controls visibility and is not just an explanatory field.
-   - Any pharmacy that has bought a qualifying generic at least once gets a due date of its own last purchase day plus the pooled interval.
-   - Every due or overdue qualifying generic is shown in the reorder section, regardless of score or the regular `top_n` limit.
+   - Each pharmacy's reorder cycle is learned separately for every generic, from its own consecutive purchase days. The **median gap** becomes its expected reorder interval. Pharmacies of different sizes reorder the same generic at very different rates, so pooling their gaps (the previous approach) produced reminders that were rarely followed by a purchase.
+   - The **regularity score** is `1 − std(gaps) / mean(gaps)` of the pharmacy's own gaps, clipped to [0, 1].
+   - A pharmacy–generic pair qualifies only with at least `MIN_REORDER_PATTERN_SAMPLES` gaps (four purchases with the default), a positive median and a regularity score of at least `MIN_REORDER_REGULARITY`.
+   - The due date is the last purchase day plus the interval. The reminder is shown from the due date until `MAX_REORDER_OVERDUE_CYCLES` more intervals have passed; after that the pharmacy has most likely stopped buying the generic and the reminder is dropped.
+   - Every reminder inside that window is shown in the reorder section, regardless of score or the regular `top_n` limit.
    - The `reorder_score` rises toward the due date, then halves for each additional interval, multiplied by regularity. It is explanatory only.
 
 The synthetic mapping is for development and does not represent real product similarity. When real metadata becomes available, replace the mapping input, rebuild the model and rerun the evaluation.
@@ -419,7 +448,7 @@ The tests use small, independent datasets and don't require the customer or sale
 
 - Generic groups are synthetic (see point 4 above) and do not reflect real pharmacological equivalence.
 - The live reorder cache reads a local CSV file; there is no connection to a live sales database.
-- Recommendations for products that appear only after the training cutoff require rebuilding the model.
+- Products first sold after the model was built are recommended only after the model is rebuilt.
 - The model uses positive purchases only; returns are not netted against earlier purchases.
 
 ## Troubleshooting

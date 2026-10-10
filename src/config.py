@@ -40,10 +40,12 @@ RULE_MIN_LIFT = 1.2
 GENERIC_ID_SEED = 42
 GENERIC_PRODUCTS_PER_GROUP = 3
 RECENT_PREFERENCE_DAYS = 90
-PHARMACY_PREFERENCE_WEIGHT = 0.40
-RECENT_PREFERENCE_WEIGHT = 0.25
-LOCAL_POPULARITY_WEIGHT = 0.20
-GLOBAL_POPULARITY_WEIGHT = 0.15
+# Weights below were chosen by src/tuning.py on the synthetic generic groups
+# (2026-10); rerun it once real generic groups are available.
+PHARMACY_PREFERENCE_WEIGHT = 0.20
+RECENT_PREFERENCE_WEIGHT = 0.20
+LOCAL_POPULARITY_WEIGHT = 0.30
+GLOBAL_POPULARITY_WEIGHT = 0.30
 
 # ----------------------------------------------------------------------
 # Temporal train / test split
@@ -54,32 +56,42 @@ TEMPORAL_SPLIT_RATIO = 0.8
 
 # ----------------------------------------------------------------------
 # Reorder pattern detection
-# MIN_REORDER_PATTERN_SAMPLES: minimum number of purchase-gap observations,
-#   pooled across every pharmacy that has bought a generic, needed before its
-#   reorder cycle is trusted. A pharmacy needs only one purchase of its own
-#   to receive a reminder once the generic's pattern qualifies.
-# MIN_REORDER_REGULARITY: minimum pooled regularity_score (0-1; 1 = every
-#   pharmacy reorders at exactly the same interval, 0 = gaps are as wide as
-#   the average gap itself) a generic's pattern must reach to ever produce a
-#   reminder. Chaotic, unpredictable purchase timing is not shown at all,
-#   rather than shown at a low score. Tune based on validation.
+# Each pharmacy's reorder cycle for a generic is learned from its own
+# consecutive purchases (on a holdout of the real sales, pooling the gaps of
+# all pharmacies gave reminders that were rarely followed by a purchase).
+# MIN_REORDER_PATTERN_SAMPLES: minimum number of the pharmacy's own purchase
+#   gaps (purchases - 1) before its cycle for a generic is trusted.
+# MIN_REORDER_REGULARITY: minimum regularity_score (0-1; 1 = the pharmacy
+#   always reorders at exactly the same interval, 0 = its gaps are as wide as
+#   the average gap itself). 0 disables the filter: on the holdout it removed
+#   reminders without making the remaining ones more accurate.
+# MAX_REORDER_OVERDUE_CYCLES: a reminder is shown from its due date until this
+#   many further expected intervals have passed; after that the pharmacy has
+#   most likely stopped buying the generic and the reminder is dropped.
 # ----------------------------------------------------------------------
-MIN_REORDER_PATTERN_SAMPLES = 2
-MIN_REORDER_REGULARITY = 0.5
+# خرید، یک چرخه، نظم خرید
+
+MIN_REORDER_PATTERN_SAMPLES = 3
+MIN_REORDER_REGULARITY = 0.0
+MAX_REORDER_OVERDUE_CYCLES = 1
 
 # ----------------------------------------------------------------------
 # Regular cross-selling weights (sum to 1; reorder is displayed separately)
 # ----------------------------------------------------------------------
-RULE_WEIGHT = 0.3125      # global association-rule score
-SELF_WEIGHT = 0.375       # pharmacy's own purchase history
-NEIGHBOR_WEIGHT = 0.3125  # nearby pharmacies' purchase history
+# Weights below were chosen by src/tuning.py on the synthetic generic groups
+# (2026-10); rerun it once real generic groups are available.
+RULE_WEIGHT = 0.70      # global association-rule score
+SELF_WEIGHT = 0.10      # pharmacy's own purchase history
+NEIGHBOR_WEIGHT = 0.20  # nearby pharmacies' purchase history
 
 # ----------------------------------------------------------------------
 # Homepage weights
 # ----------------------------------------------------------------------
-SELF_HOME_WEIGHT = 0.25
-NEIGHBOR_HOME_WEIGHT = 0.60
-POPULARITY_HOME_WEIGHT = 0.15
+# Weights below were chosen by src/tuning.py on the synthetic generic groups
+# (2026-10); rerun it once real generic groups are available.
+SELF_HOME_WEIGHT = 0.60
+NEIGHBOR_HOME_WEIGHT = 0.00
+POPULARITY_HOME_WEIGHT = 0.40
 
 # ----------------------------------------------------------------------
 # Shared demo parameters

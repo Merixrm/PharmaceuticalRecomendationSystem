@@ -42,7 +42,7 @@ def fixture():
     neighbors = {10:[20],20:[10]}
     ranker = ProductGraphRanker(data, reverse, neighbors, data.CreateDate.max())
     ctx = build_context(data, data, neighbors, rules, lookup, index,
-                        build_reorder_stats(data, 'Generic_ID'), data.CreateDate.max(), mapping, reverse, ranker)
+                        build_reorder_stats(data, 'Generic_ID', min_samples=2), data.CreateDate.max(), mapping, reverse, ranker)
     return ctx, CrossSellingRecommender(ctx), HomepageRecommender(ctx)
 
 
@@ -59,7 +59,7 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(set(result.SalesOrders_ID), {4,5})
         transactions, _ = build_transaction_matrix(result, 'Generic_ID')
         self.assertEqual(transactions, [['B'],['B']])
-        stats = build_reorder_stats(ctx.train_data, 'Generic_ID')
+        stats = build_reorder_stats(ctx.train_data, 'Generic_ID', min_samples=2)
         self.assertEqual(stats[(10,'B')]['n_purchases'],3)
 
     # Verify product basket and empty explanations do not crash demos.
@@ -132,36 +132,32 @@ class RecommendationTests(unittest.TestCase):
         data = pd.DataFrame({"MainAccount_ID": [1]*4, "ProductMain_ID": [10]*4,
                              "CreateDate": pd.to_datetime(["2025-01-01 10:00", "2025-01-01 15:00",
                                                             "2025-01-03 10:00", "2025-01-05 10:00"])})
-        stats = build_reorder_stats(data)[(1,10)]
+        stats = build_reorder_stats(data, min_samples=2)[(1,10)]
         self.assertEqual(stats["n_purchases"],3)
         self.assertEqual(stats["expected_reorder_interval"],2)
 
-    # Verify a drug's reorder cycle is learned by pooling gaps across pharmacies,
-    # so pharmacies too thin on their own to trust individually still qualify.
-    def test_reorder_pattern_pools_across_pharmacies(self):
+    # Verify each pharmacy keeps its own reorder cycle and thin histories get none.
+    def test_reorder_cycle_is_learned_per_pharmacy(self):
         data = pd.DataFrame({
-            "MainAccount_ID": [1,1, 2,2, 3],
-            "ProductMain_ID": [10]*5,
+            "MainAccount_ID": [1]*4 + [2]*4 + [3]*3,
+            "ProductMain_ID": [10]*11,
             "CreateDate": pd.to_datetime([
-                "2025-01-01","2025-01-11",   # pharmacy 1: one gap of 10 days
-                "2025-02-01","2025-02-15",   # pharmacy 2: one gap of 14 days
-                "2025-03-01",                # pharmacy 3: no gap of its own
+                "2025-01-01","2025-01-08","2025-01-15","2025-01-22",   # pharmacy 1: weekly
+                "2025-01-01","2025-01-31","2025-03-02","2025-04-01",   # pharmacy 2: monthly
+                "2025-01-01","2025-01-08","2025-01-15",                # pharmacy 3: two gaps only
             ]),
         })
-        stats = build_reorder_stats(data)
-        # Neither pharmacy 1 nor 2 has 3 purchases, but pooled they share a pattern.
-        self.assertEqual({stats[(1,10)]["expected_reorder_interval"],
-                          stats[(2,10)]["expected_reorder_interval"]}, {12.0})
-        # Pharmacy 3's single purchase borrows the pooled pattern entirely.
-        self.assertIn((3,10), stats)
-        self.assertEqual(stats[(3,10)]["last_purchase_date"], pd.Timestamp("2025-03-01"))
-        self.assertEqual(stats[(3,10)]["expected_reorder_interval"], 12.0)
-        self.assertEqual(stats[(3,10)]["n_purchases"], 1)
+        stats = build_reorder_stats(data, min_samples=3)
+        self.assertEqual(stats[(1,10)]["expected_reorder_interval"], 7.0)
+        self.assertEqual(stats[(2,10)]["expected_reorder_interval"], 30.0)
+        self.assertEqual(stats[(1,10)]["regularity_score"], 1.0)
+        self.assertEqual(stats[(2,10)]["n_purchases"], 4)
+        self.assertNotIn((3,10), stats)
 
     # Verify vectorized reorder matches gap formula, and irregular patterns are dropped.
     def test_vectorized_reorder_matches_gap_formula(self):
         import numpy as np
-        from config import MIN_REORDER_REGULARITY
+        min_regularity = 0.5
         rng = np.random.default_rng(42)
         rows = []
         expected = {}
@@ -170,8 +166,9 @@ class RecommendationTests(unittest.TestCase):
             dates = pd.Timestamp("2025-01-01") + pd.to_timedelta(np.r_[0, gaps.cumsum()], unit="D")
             rows.extend((10, product, date) for date in dates)
             expected[(10,product)] = (float(np.median(gaps)), float(np.clip(1-np.std(gaps)/np.mean(gaps),0,1)))
-        stats = build_reorder_stats(pd.DataFrame(rows, columns=["MainAccount_ID","ProductMain_ID","CreateDate"]))
-        reliable = {k: v for k,v in expected.items() if v[1] >= MIN_REORDER_REGULARITY}
+        stats = build_reorder_stats(pd.DataFrame(rows, columns=["MainAccount_ID","ProductMain_ID","CreateDate"]),
+                                    min_regularity=min_regularity)
+        reliable = {k: v for k,v in expected.items() if v[1] >= min_regularity}
         unreliable = set(expected) - set(reliable)
         self.assertTrue(reliable and unreliable)  # both groups are exercised by this seed
         for key,(interval,regularity) in reliable.items():
@@ -268,13 +265,31 @@ class RecommendationTests(unittest.TestCase):
                   (3,10,2,-1,'2025-01-03'),(4,10,999,1,'2025-02-01')]
             pd.DataFrame(rows).to_csv(root/'sales.csv',header=False,index=False)
             with contextlib.redirect_stdout(io.StringIO()):
-                artifacts=build_pipeline(False, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json')
+                artifacts=build_pipeline(False, holdout=True, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json')
             self.assertEqual(set(artifacts['product_to_generic']), {1})
             self.assertTrue(artifacts['test_data'].Generic_ID.isna().all())
             self.assertEqual(set(artifacts['train_data'].SalesOrders_ID), {1,2})
             self.assertTrue(artifacts['rules'].empty)
             self.assertTrue(artifacts['homepage'].homepage_recommend_products(10))
             self.assertTrue(artifacts['recommender'].cross_selling_recommend_products(10,[]))
+
+    # Verify the default serving pipeline fits every invoice and holds nothing out.
+    def test_pipeline_fits_all_invoices_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            pd.DataFrame({'MainAccount_ID':[10], 'CompanyType_ID':[1], 'DepID':[1],
+                          'LatitudePoint':[35.7], 'LongitudePoint':[51.4]}).to_csv(root/'customers.csv',index=False)
+            rows=[(1,10,1,1,'2025-01-01'),(2,10,1,1,'2025-01-02'),(4,10,999,1,'2025-02-01')]
+            pd.DataFrame(rows).to_csv(root/'sales.csv',header=False,index=False)
+            with contextlib.redirect_stdout(io.StringIO()):
+                artifacts=build_pipeline(False, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json')
+            self.assertEqual(set(artifacts['product_to_generic']), {1, 999})
+            self.assertEqual(set(artifacts['train_data'].SalesOrders_ID), {1,2,4})
+            self.assertTrue(artifacts['test_data'].empty)
+            self.assertIsNone(artifacts['cutoff_date'])
+            self.assertEqual(artifacts['reference_date'], pd.Timestamp('2025-02-01'))
+            with self.assertRaises(ValueError):
+                evaluate_holdout(artifacts)
 
 
 
@@ -292,11 +307,15 @@ class IndependentReorderTests(unittest.TestCase):
             self.assertEqual([r["generic_id"] for r in due],["B"])
             self.assertTrue(due[0]["is_mandatory"])
             self.assertEqual(due[0]["due_date"],pd.Timestamp("2025-01-08"))
-            later = engine("2026-01-08",1)
+            later = engine("2025-01-10",1)
             self.assertEqual(later[0]["generic_id"],"B")
+            self.assertEqual(later[0]["overdue_days"],2)
             self.assertEqual(len(later),2)
             self.assertEqual(sum(r["generic_id"] == "B" for r in later),1)
             self.assertNotIn("reorder",later[1]["generic_scores"])
+            # More than one interval overdue: the reminder is dropped.
+            expired = engine("2025-01-11",0)
+            self.assertEqual(expired,[])
 
     # All due reminders survive a limit smaller than their number.
     def test_overflow_and_basket_exclusion(self):
@@ -347,7 +366,7 @@ class IndependentReorderTests(unittest.TestCase):
 class LiveReorderTests(unittest.TestCase):
     # Write the same headerless sales format used by the pipeline.
     def write_sales(self, path, extra=()):
-        rows=[(1,10,2,1,"2025-01-02"),(2,10,2,1,"2025-01-04"),
+        rows=[(0,10,2,1,"2024-12-31"),(1,10,2,1,"2025-01-02"),(2,10,2,1,"2025-01-04"),
               (3,10,2,1,"2025-01-06"),*extra]
         pd.DataFrame(rows).to_csv(path,index=False,header=False)
 
@@ -409,7 +428,7 @@ class LiveReorderTests(unittest.TestCase):
             stats=history.statistics(pd.Timestamp("2025-01-12"))
             self.assertEqual(set(stats),{(10,"B")})
             self.assertEqual(stats[(10,"B")]["last_purchase_date"],pd.Timestamp("2025-01-08"))
-            self.assertEqual(stats[(10,"B")]["n_purchases"],4)
+            self.assertEqual(stats[(10,"B")]["n_purchases"],5)
 
     # Historical evaluation never attempts to load a live sales source.
     def test_evaluation_ignores_live_source(self):
