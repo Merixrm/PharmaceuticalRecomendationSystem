@@ -17,6 +17,13 @@ from config import (
     RECENT_PREFERENCE_WEIGHT,
 )
 
+DEFAULT_WEIGHTS = {
+    "pharmacy_preference": PHARMACY_PREFERENCE_WEIGHT,
+    "recent_preference": RECENT_PREFERENCE_WEIGHT,
+    "local_popularity": LOCAL_POPULARITY_WEIGHT,
+    "global_popularity": GLOBAL_POPULARITY_WEIGHT,
+}
+
 
 # Persist fake generic assignments; append new groups without changing existing assignments.
 def build_generic_mapping(product_ids, seed=GENERIC_ID_SEED, mapping_path=None):
@@ -49,8 +56,10 @@ def build_generic_mapping(product_ids, seed=GENERIC_ID_SEED, mapping_path=None):
 class ProductGraphRanker:
 
     # Build product preference statistics from training purchases.
-    def __init__(self, train_data, generic_to_products, neighbor_dict, reference_date):
+    def __init__(self, train_data, generic_to_products, neighbor_dict, reference_date,
+                 weights=None):
         self.generic_to_products = generic_to_products
+        self.weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
         self.neighbor_dict = neighbor_dict
         self.reference_date = pd.Timestamp(reference_date)
         self._build_statistics(train_data)
@@ -108,12 +117,7 @@ class ProductGraphRanker:
         for product in products:
             score = sum(
                 weight * features[name].get(product, 0.0)
-                for name, weight in (
-                    ("pharmacy_preference", PHARMACY_PREFERENCE_WEIGHT),
-                    ("recent_preference", RECENT_PREFERENCE_WEIGHT),
-                    ("local_popularity", LOCAL_POPULARITY_WEIGHT),
-                    ("global_popularity", GLOBAL_POPULARITY_WEIGHT),
-                )
+                for name, weight in self.weights.items()
             )
             scores[product] = {
                 **{name: values.get(product, 0.0) for name, values in features.items()},

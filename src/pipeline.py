@@ -125,8 +125,10 @@ def build_context(
     )
 
 
-# Clean and split data, then fit rules and recommendation components on training data.
-def build_pipeline(verbose=True, *, customers_path=CUSTOMERS_CSV,
+# Clean the data and fit rules and recommendation components. By default the
+# model is fitted on all invoices (for serving); holdout=True fits it on the
+# earlier invoices only and keeps the later ones as test_data for evaluation.
+def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
                    sales_path=SALES_CSV, mapping_path=GENERIC_MAPPING_PATH):
     # ==========================================================
     # 1) Load and merge the raw data
@@ -136,14 +138,23 @@ def build_pipeline(verbose=True, *, customers_path=CUSTOMERS_CSV,
         print_raw_overview(customers, sales, sales_clean, merged_data)
 
     # ==========================================================
-    # 2) Split before constructing any learned artifacts. Keep single-item
-    # invoices and rare products: FP-Growth support handles infrequent items.
+    # 2) Split before constructing any learned artifacts (holdout mode only).
+    # Keep single-item invoices and rare products: FP-Growth support handles
+    # infrequent items.
     # ==========================================================
-    if verbose:
-        print("\n" + "=" * 90)
-        print("Temporal Train / Test Split")
-        print("=" * 90)
-    train_data, test_data, cutoff_date = temporal_split(merged_data)
+    if holdout:
+        if verbose:
+            print("\n" + "=" * 90)
+            print("Temporal Train / Test Split")
+            print("=" * 90)
+        train_data, test_data, cutoff_date = temporal_split(merged_data)
+    else:
+        # Serving model: every invoice is training data and nothing is held out.
+        train_data = merged_data.copy()
+        test_data = merged_data.iloc[0:0].copy()
+        cutoff_date = None
+        if verbose:
+            print(f"Training on all invoices: {train_data['SalesOrders_ID'].nunique():,}")
     product_to_generic, generic_to_products = build_generic_mapping(
         train_data["ProductMain_ID"].unique(), mapping_path=mapping_path
     )
