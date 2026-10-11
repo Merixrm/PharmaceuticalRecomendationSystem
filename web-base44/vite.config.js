@@ -15,5 +15,14 @@ export default defineConfig({
       visualEditAgent: true
     }),
     react(),
-  ]
+  ],
+  server: {
+    proxy: {
+      // Python recommendation API (api.py). "/api" is left to the Base44 plugin.
+      '/rec-api': {
+        target: process.env.REC_API_PROXY_TARGET || 'http://localhost:8000',
+        changeOrigin: true,
+      },
+    },
+  },
 });

@@ -2,8 +2,9 @@
 # web-base44 - production image
 #
 # Stage 1 builds the static site with Vite; stage 2 serves dist/ with
-# nginx. The app is built in standalone mode (no VITE_BASE44_APP_ID), so
-# it runs entirely on the demo data in src/data/ and needs no backend
+# nginx. The app is built in standalone mode (no VITE_BASE44_APP_ID). Its
+# pharmacy pages call the recommendation API under /rec-api/, which
+# nginx.conf forwards to the "api" service of docker-compose.yml.
 # ======================================================================
 
 # ----------------------------------------------------------------------

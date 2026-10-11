@@ -73,6 +73,9 @@ class ProductGraphRanker:
                  weights=None):
         self.generic_to_products = generic_to_products
         self.weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
+        # Optional (pharmacy_id, product_id) -> bool filter set by the web service so
+        # that only products in stock for the pharmacy are selected; None selects any.
+        self.is_available = None
         self.neighbor_dict = neighbor_dict
         self.reference_date = pd.Timestamp(reference_date)
         self._build_statistics(train_data)
@@ -109,6 +112,8 @@ class ProductGraphRanker:
     # Build a generic-product graph containing normalized features and weighted scores.
     def build_graph(self, pharmacy_id, generic_id):
         products = self.generic_to_products.get(generic_id, [])
+        if self.is_available is not None:
+            products = [p for p in products if self.is_available(pharmacy_id, p)]
         pharmacy_counts = {
             p: self.pharmacy_counts.get((pharmacy_id, p), 0) for p in products
         }

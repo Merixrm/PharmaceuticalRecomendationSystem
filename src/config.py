@@ -92,12 +92,16 @@ TEMPORAL_SPLIT_RATIO = 0.8
 # MAX_REORDER_OVERDUE_CYCLES: a reminder is shown from its due date until this
 #   many further expected intervals have passed; after that the pharmacy has
 #   most likely stopped buying the generic and the reminder is dropped.
+# MAX_REORDER_REMINDERS: at most this many reminders are shown per pharmacy,
+#   the most due right now (highest reorder score) first, so that large
+#   pharmacies that buy many generics regularly are not flooded.
 # ----------------------------------------------------------------------
 # خرید، یک چرخه، نظم خرید
 
 MIN_REORDER_PATTERN_SAMPLES = 3
 MIN_REORDER_REGULARITY = 0.0
 MAX_REORDER_OVERDUE_CYCLES = 1
+MAX_REORDER_REMINDERS = 10
 
 # ----------------------------------------------------------------------
 # Regular cross-selling weights (sum to 1; reorder is displayed separately)
@@ -116,6 +120,13 @@ NEIGHBOR_WEIGHT = 0.20  # nearby pharmacies' purchase history
 SELF_HOME_WEIGHT = 0.60
 NEIGHBOR_HOME_WEIGHT = 0.00
 POPULARITY_HOME_WEIGHT = 0.40
+
+# ----------------------------------------------------------------------
+# Web API
+# TREND_MIN_NEIGHBORS: nearby-trend shares are hidden for pharmacies with
+#   fewer neighbors, so a percentage never reveals one competitor's purchases.
+# ----------------------------------------------------------------------
+TREND_MIN_NEIGHBORS = 3
 
 # ----------------------------------------------------------------------
 # Shared demo parameters

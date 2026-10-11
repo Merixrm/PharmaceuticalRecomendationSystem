@@ -8,6 +8,7 @@ import pandas as pd
 
 from config import (
     MAX_REORDER_OVERDUE_CYCLES,
+    MAX_REORDER_REMINDERS,
     MIN_REORDER_PATTERN_SAMPLES,
     MIN_REORDER_REGULARITY,
 )
@@ -149,8 +150,9 @@ class ReorderRecommender:
     def __init__(self, ctx):
         self.ctx = ctx
 
-    # Return every item that is due and not overdue by more than
-    # MAX_REORDER_OVERDUE_CYCLES intervals; the reorder score does not hide any.
+    # Return the items that are due and not overdue by more than
+    # MAX_REORDER_OVERDUE_CYCLES intervals, most due right now first, at most
+    # MAX_REORDER_REMINDERS of them.
     def recommend(self, pharmacy_id, as_of_date=None, excluded_generics=(), *, live=None):
         date = resolve_request_date(self.ctx.reference_date, as_of_date)
         use_live = as_of_date is None if live is None else live
@@ -183,4 +185,5 @@ class ReorderRecommender:
                          "regularity_score": stats["regularity_score"],
                          "overdue_days": max(0, (date - due_date).days),
                          "is_mandatory": True})
-        return sorted(rows, key=lambda row: (row["due_date"], row["generic_id"]))
+        rows.sort(key=lambda row: (-row["reorder_score"], row["due_date"], row["generic_id"]))
+        return rows[:MAX_REORDER_REMINDERS]

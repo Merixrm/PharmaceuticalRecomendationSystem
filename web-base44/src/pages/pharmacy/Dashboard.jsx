@@ -5,26 +5,28 @@ import SuggestionCard from "@/components/pharmacy/SuggestionCard";
 import SuggestionDetailModal from "@/components/pharmacy/SuggestionDetailModal";
 import ReorderCard from "@/components/pharmacy/ReorderCard";
 import SectionHeader from "@/components/SectionHeader";
-import {
-  pharmacySuggestions,
-  reorderReminders,
-  recentPurchases,
-  nearbyTrends,
-  pharmacyStats,
-  getProduct,
-  formatPrice,
-  toFa,
-} from "@/data/demoData";
-
-const statCards = [
-  { key: "suggestions", label: "محصولات پیشنهادی", value: pharmacyStats.suggestions, icon: Sparkles, color: "#0d9488", to: "/suggestions" },
-  { key: "reorder", label: "یادآوری سفارش مجدد", value: pharmacyStats.reorder, icon: RotateCw, color: "#f59e0b", to: "/reorder" },
-  { key: "cartItems", label: "آیتم‌های سبد فعلی", value: pharmacyStats.cartItems, icon: ShoppingCart, color: "#2563eb", to: "/new-order" },
-  { key: "nearbyTrend", label: "روند داروخانه‌های نزدیک", value: pharmacyStats.nearbyTrend, icon: TrendingUp, color: "#9333ea", to: "/trends" },
-];
+import ApiState from "@/components/ApiState";
+import { useHistory, useNearbyTrends, useReorders, useSuggestions } from "@/api/recommender";
+import { usePharmacyId } from "@/lib/pharmacy-context";
+import { useCart } from "@/lib/cart-context";
+import { faDigits, formatDate, formatPrice, toFa } from "@/lib/format";
 
 export default function Dashboard() {
   const [detail, setDetail] = useState(null);
+  const { pharmacyId } = usePharmacyId();
+  const cart = useCart();
+  const suggestions = useSuggestions(pharmacyId);
+  const reorders = useReorders(pharmacyId);
+  const history = useHistory(pharmacyId, 5);
+  const trends = useNearbyTrends(pharmacyId, 3);
+
+  const regular = suggestions.data?.items.filter((s) => s.type === "regular") ?? [];
+  const statCards = [
+    { key: "suggestions", label: "محصولات پیشنهادی", value: suggestions.data ? regular.length : null, icon: Sparkles, color: "#0d9488", to: "/suggestions" },
+    { key: "reorder", label: "یادآوری سفارش مجدد", value: reorders.data?.items.length, icon: RotateCw, color: "#f59e0b", to: "/reorder" },
+    { key: "cartItems", label: "آیتم‌های سبد فعلی", value: cart.items.length, icon: ShoppingCart, color: "#2563eb", to: "/new-order" },
+    { key: "nearby", label: "داروخانه‌های نزدیک", value: trends.data?.neighborCount, icon: TrendingUp, color: "#9333ea", to: "/trends" },
+  ];
 
   return (
     <div className="space-y-6">
@@ -69,64 +71,82 @@ export default function Dashboard() {
             همه پیشنهادها <ChevronLeft className="h-4 w-4" />
           </Link>
         </div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {pharmacySuggestions.slice(0, 3).map((s) => (
-            <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} />
-          ))}
-        </div>
+        <ApiState query={suggestions} isEmpty={() => regular.length === 0} emptyText="پیشنهادی برای این داروخانه پیدا نشد.">
+          {() => (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {regular.slice(0, 3).map((s) => (
+                <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} />
+              ))}
+            </div>
+          )}
+        </ApiState>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         {/* یادآوری سفارش مجدد */}
         <div className="lg:col-span-2">
           <SectionHeader title="یادآوری سفارش مجدد" subtitle="زمان سفارش دوباره این محصولات فرا رسیده است" to="/reorder" />
-          <div className="grid gap-3 sm:grid-cols-2">
-            {reorderReminders.slice(0, 2).map((r) => (
-              <ReorderCard key={r.id} reminder={r} />
-            ))}
-          </div>
+          <ApiState query={reorders} isEmpty={(d) => d.items.length === 0} emptyText="در حال حاضر یادآوری سررسیدشده‌ای ندارید.">
+            {(data) => (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {data.items.slice(0, 2).map((r) => (
+                  <ReorderCard key={r.id} reminder={r} />
+                ))}
+              </div>
+            )}
+          </ApiState>
         </div>
 
         {/* خریدهای اخیر */}
         <div>
           <SectionHeader title="خریدهای اخیر" to="/history" />
-          <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-            {recentPurchases.map((rp) => {
-              const p = getProduct(rp.productId);
-              return (
-                <div key={rp.id} className="flex items-center justify-between border-b border-border py-2.5 last:border-0">
-                  <div className="min-w-0">
-                    <p className="line-clamp-1 text-sm text-foreground">{p.name}</p>
-                    <p className="text-xs text-muted-foreground">{rp.date} • {toFa(rp.qty)} عدد</p>
+          <ApiState query={history} isEmpty={(d) => d.items.length === 0} emptyText="خریدی ثبت نشده است.">
+            {(data) => (
+              <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
+                {data.items.map((order) => (
+                  <div key={order.id} className="flex items-center justify-between border-b border-border py-2.5 last:border-0">
+                    <div className="min-w-0">
+                      <p className="line-clamp-1 text-sm text-foreground">فاکتور {faDigits(order.id)}</p>
+                      <p className="text-xs text-muted-foreground">{formatDate(order.date)} • {toFa(order.itemCount)} قلم</p>
+                    </div>
+                    <span className="text-xs font-semibold text-primary">
+                      {order.totalPrice !== null ? formatPrice(order.totalPrice) : `${toFa(order.totalQty)} عدد`}
+                    </span>
                   </div>
-                  <span className="text-xs font-semibold text-primary">{formatPrice(rp.total)}</span>
-                </div>
-              );
-            })}
-          </div>
+                ))}
+              </div>
+            )}
+          </ApiState>
         </div>
       </div>
 
       {/* روندهای اطراف */}
       <div>
-        <SectionHeader title="روند داروخانه‌های اطراف" subtitle="محصولات پرطرفدار در منطقه شما" to="/trends" />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {nearbyTrends.slice(0, 3).map((t) => {
-            const p = getProduct(t.productId);
-            return (
-              <div key={t.id} className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-                <div className="flex items-center gap-2 text-primary">
-                  <TrendingUp className="h-4 w-4" />
-                  <span className="text-xs font-semibold">{t.label}</span>
+        <SectionHeader title="روند داروخانه‌های اطراف" subtitle="گروه‌های دارویی پرطرفدار در منطقه شما" to="/trends" />
+        <ApiState
+          query={trends}
+          isEmpty={(d) => d.hidden || d.items.length === 0}
+          emptyText={trends.data?.hidden
+            ? "تعداد داروخانه‌های نزدیک برای نمایش روند منطقه کافی نیست."
+            : "روندی برای نمایش وجود ندارد."}
+        >
+          {(data) => (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {data.items.map((t) => (
+                <div key={t.genericId} className="rounded-2xl border border-border bg-card p-4 shadow-soft">
+                  <div className="flex items-center gap-2 text-primary">
+                    <TrendingUp className="h-4 w-4" />
+                    <span className="text-xs font-semibold">{toFa(t.percent)}٪ داروخانه‌های نزدیک خریده‌اند</span>
+                  </div>
+                  <p className="mt-2 line-clamp-1 text-sm text-foreground">{t.product.name}</p>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${t.percent}%` }} />
+                  </div>
                 </div>
-                <p className="mt-2 line-clamp-1 text-sm text-foreground">{p.name}</p>
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${t.percent}%` }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              ))}
+            </div>
+          )}
+        </ApiState>
       </div>
 
       {detail && <SuggestionDetailModal suggestion={detail} onClose={() => setDetail(null)} />}

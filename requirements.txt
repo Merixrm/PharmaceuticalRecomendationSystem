@@ -9,7 +9,7 @@
 # (scipy, joblib, threadpoolctl, python-dateutil, ...) are installed
 # automatically as dependencies of the packages below.
 # The website in web-base44/ is a separate Node.js app and does not use
-# this file; see web-base44/README.md.
+# this file; see web-base44/README.md. It calls the engine through api.py.
 # ======================================================================
 
 # Data loading, cleaning, temporal splitting and all tabular processing.
@@ -26,6 +26,13 @@ scikit-learn==1.9.0
 
 # FP-Growth frequent itemsets, association rules and TransactionEncoder.
 mlxtend==0.25.0
+
+# Web API (api.py): HTTP framework and ASGI server.
+fastapi==0.142.2
+uvicorn[standard]==0.54.0
+
+# Test client used by tests/test_service.py for the API routes.
+httpx==0.28.1
 
 # SQL Server driver used by src/db_export.py to read the sales database.
 pymssql==2.4.4

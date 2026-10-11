@@ -4,6 +4,7 @@ import { queryClientInstance } from "@/lib/query-client";
 import { BrowserRouter as Router, Route, Routes, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/lib/AuthContext";
 import { CartProvider } from "@/lib/cart-context";
+import { PharmacyProvider } from "@/lib/pharmacy-context";
 import UserNotRegisteredError from "@/components/UserNotRegisteredError";
 import ScrollToTop from "@/components/ScrollToTop";
 import ProtectedRoute from "@/components/ProtectedRoute";
@@ -75,13 +76,15 @@ function App() {
   return (
     <AuthProvider>
       <QueryClientProvider client={queryClientInstance}>
-        <CartProvider>
-          <Router>
-            <ScrollToTop />
-            <AuthenticatedApp />
-          </Router>
-          <Toaster />
-        </CartProvider>
+        <PharmacyProvider>
+          <CartProvider>
+            <Router>
+              <ScrollToTop />
+              <AuthenticatedApp />
+            </Router>
+            <Toaster />
+          </CartProvider>
+        </PharmacyProvider>
       </QueryClientProvider>
     </AuthProvider>
   );

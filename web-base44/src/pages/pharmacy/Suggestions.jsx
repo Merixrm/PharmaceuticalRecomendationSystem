@@ -1,8 +1,11 @@
 import React, { useState } from "react";
-import { Sparkles, LayoutGrid } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import SuggestionCard from "@/components/pharmacy/SuggestionCard";
 import SuggestionDetailModal from "@/components/pharmacy/SuggestionDetailModal";
-import { pharmacySuggestions, suggestionLevels, toFa } from "@/data/demoData";
+import ApiState from "@/components/ApiState";
+import { useSuggestions } from "@/api/recommender";
+import { usePharmacyId } from "@/lib/pharmacy-context";
+import { toFa } from "@/lib/format";
 
 const filters = [
   { value: "all", label: "همه" },
@@ -15,7 +18,12 @@ const filters = [
 export default function Suggestions() {
   const [detail, setDetail] = useState(null);
   const [filter, setFilter] = useState("all");
-  const list = filter === "all" ? pharmacySuggestions : pharmacySuggestions.filter((s) => s.level === filter);
+  const { pharmacyId } = usePharmacyId();
+  const suggestions = useSuggestions(pharmacyId);
+
+  // Reorder reminders have their own page; this page shows regular suggestions.
+  const regular = suggestions.data?.items.filter((s) => s.type === "regular") ?? [];
+  const list = filter === "all" ? regular : regular.filter((s) => s.level === filter);
 
   return (
     <div className="space-y-6">
@@ -42,11 +50,15 @@ export default function Suggestions() {
         ))}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {list.map((s) => (
-          <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} />
-        ))}
-      </div>
+      <ApiState query={suggestions} isEmpty={() => list.length === 0} emptyText="پیشنهادی در این دسته وجود ندارد.">
+        {() => (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {list.map((s) => (
+              <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} />
+            ))}
+          </div>
+        )}
+      </ApiState>
 
       {detail && <SuggestionDetailModal suggestion={detail} onClose={() => setDetail(null)} />}
     </div>
