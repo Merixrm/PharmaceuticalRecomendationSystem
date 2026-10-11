@@ -26,3 +26,6 @@ scikit-learn==1.9.0
 
 # FP-Growth frequent itemsets, association rules and TransactionEncoder.
 mlxtend==0.25.0
+
+# SQL Server driver used by src/db_export.py to read the sales database.
+pymssql==2.4.4

@@ -102,16 +102,19 @@ class RecommendationTests(unittest.TestCase):
             self.assertIn('generic_score',row)
         self.assertEqual(homepage.homepage_recommend_products(10,0,as_of_date=homepage.ctx.reference_date), [])
 
-    # Verify registry preserves assignments and excludes other catalog items.
-    def test_registry_preserves_assignments_and_excludes_other_catalog_items(self):
+    # Verify stored groups are kept, unknown products get their own group and
+    # only the requested products are returned.
+    def test_mapping_uses_stored_groups_and_own_groups_for_unknown_products(self):
+        import json
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'mapping.json'
-            before, _ = build_generic_mapping(range(1,11), mapping_path=path)
-            after, _ = build_generic_mapping(range(1,15), mapping_path=path)
-            self.assertTrue(all(after[p] == g for p,g in before.items()))
-            subset, reverse = build_generic_mapping([1,2], mapping_path=path)
-            self.assertEqual(set(subset), {1,2})
-            self.assertEqual({p for group in reverse.values() for p in group}, {1,2})
+            path.write_text(json.dumps({"1": "GEN-571", "2": "GEN-571", "3": "P-3"}))
+            mapping, reverse = build_generic_mapping([1, 2, 4], mapping_path=path)
+            self.assertEqual(mapping, {1: "GEN-571", 2: "GEN-571", 4: "P-4"})
+            self.assertEqual(reverse, {"GEN-571": [1, 2], "P-4": [4]})
+            self.assertEqual(json.loads(path.read_text())["3"], "P-3")  # file is never rewritten
+            alone, _ = build_generic_mapping([5, 6], mapping_path=Path(tmp)/'missing.json')
+            self.assertEqual(alone, {5: "P-5", 6: "P-6"})
 
     # Verify sparse mining includes singletons in support.
     def test_sparse_mining_includes_singletons_in_support(self):

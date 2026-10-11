@@ -8,7 +8,13 @@ from pathlib import Path
 DATA_DIR = Path(__file__).resolve().parent.parent / "Data"
 CUSTOMERS_CSV = DATA_DIR / "Customers.csv"
 SALES_CSV = DATA_DIR / "SalesResult.csv"
-GENERIC_MAPPING_PATH = DATA_DIR / "fake_generic_mapping.json"
+# Real generic group of every product, written by src/db_export.py.
+GENERIC_MAPPING_PATH = DATA_DIR / "generic_mapping.json"
+# Website data written by src/db_export.py (not used to train the model).
+PRODUCTS_CSV = DATA_DIR / "Products.csv"
+STOCK_CSV = DATA_DIR / "Stock.csv"
+PHARMACIES_CSV = DATA_DIR / "Pharmacies.csv"
+ORDERS_CSV = DATA_DIR / "Orders.csv"
 
 # ----------------------------------------------------------------------
 # Sales CSV columns (the raw file has no header row)
@@ -35,10 +41,28 @@ RULE_MIN_CONFIDENCE = 0.4
 RULE_MIN_LIFT = 1.2
 
 # ----------------------------------------------------------------------
-# Synthetic generic mapping and product selection weights
+# Database export (src/db_export.py)
+# EXPORT_START_DATE: first invoice date exported; the end is the export time.
+# CUSTOMER_COMPANY_TYPE: Accounts.CompanyType of the pharmacies served
+#   (5 = regular private customers); other customer types are left out.
+# CATCH_ALL_GENERIC_CODES: GenericCode values that are broad categories
+#   rather than real generics (food supplements, herbal medicines, medical
+#   devices). Their products, like products without a code, each form a
+#   group of their own instead of being treated as substitutes.
+# SERVING_WAREHOUSE_DAYS: a pharmacy's serving warehouse is the one it
+#   ordered from most often in this many days before its last order; its
+#   stock is the stock shown to and recommended for that pharmacy.
+# RIAL_PER_TOMAN: the database stores Rial, the website shows Toman.
 # ----------------------------------------------------------------------
-GENERIC_ID_SEED = 42
-GENERIC_PRODUCTS_PER_GROUP = 3
+EXPORT_START_DATE = "2025-01-01"
+CUSTOMER_COMPANY_TYPE = 5
+CATCH_ALL_GENERIC_CODES = frozenset({"2100", "2101", "8000"})
+SERVING_WAREHOUSE_DAYS = 90
+RIAL_PER_TOMAN = 10
+
+# ----------------------------------------------------------------------
+# Product selection weights
+# ----------------------------------------------------------------------
 RECENT_PREFERENCE_DAYS = 90
 # Weights below were chosen by src/tuning.py on the synthetic generic groups
 # (2026-10); rerun it once real generic groups are available.
