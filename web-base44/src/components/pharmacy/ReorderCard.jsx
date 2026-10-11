@@ -1,18 +1,21 @@
 import React, { useState } from "react";
-import { RotateCw, Clock, Calendar, Plus, Check, AlertCircle } from "lucide-react";
+import { RotateCw, Clock, Calendar, Check, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import ProductImage from "@/components/ProductImage";
 import QuantitySelector from "@/components/QuantitySelector";
-import { getProduct, formatPrice, toFa } from "@/data/demoData";
+import { formatDate, formatPrice, toFa } from "@/lib/format";
 import { useCart } from "@/lib/cart-context";
 
+// A due reorder reminder from the API (type "reorder").
 export default function ReorderCard({ reminder }) {
   const [qty, setQty] = useState(1);
   const cart = useCart();
-  const product = getProduct(reminder.suggestedProductId);
-  if (!product) return null;
+  const { product } = reminder;
   const inCart = cart.items.some((i) => i.productId === product.id);
-  const overdue = reminder.overdue > 0;
+  const overdue = reminder.overdueDays > 0;
+  const note = overdue
+    ? `زمان سفارش مجدد این قلم ${toFa(reminder.overdueDays)} روز پیش بوده است`
+    : `این گروه دارویی معمولاً هر ${toFa(reminder.intervalDays)} روز یک‌بار سفارش داده می‌شود`;
 
   return (
     <div className={cn("rounded-2xl border bg-card p-4 shadow-soft transition hover:shadow-card", overdue ? "border-amber-200" : "border-border")}>
@@ -24,11 +27,11 @@ export default function ReorderCard({ reminder }) {
           <div className="flex items-center gap-1.5">
             <RotateCw className={cn("h-4 w-4", overdue ? "text-amber-500" : "text-primary")} />
             <span className={cn("text-xs font-bold", overdue ? "text-amber-600" : "text-primary")}>
-              {overdue ? `${toFa(reminder.overdue)} روز تأخیر` : "زمان سفارش مجدد"}
+              {overdue ? `${toFa(reminder.overdueDays)} روز تأخیر` : "زمان سفارش مجدد"}
             </span>
           </div>
           <h3 className="mt-1.5 line-clamp-1 text-sm font-bold text-foreground">{product.name}</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">{product.generic}</p>
+          {product.generic && <p className="mt-0.5 text-xs text-muted-foreground">{product.generic}</p>}
           <span className="mt-1 text-sm font-semibold text-primary">{formatPrice(product.price)}</span>
         </div>
       </div>
@@ -36,23 +39,23 @@ export default function ReorderCard({ reminder }) {
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
         <div className="rounded-lg bg-muted/50 px-2.5 py-2">
           <span className="flex items-center gap-1 text-muted-foreground"><Calendar className="h-3.5 w-3.5" /> آخرین خرید</span>
-          <span className="mt-1 block font-semibold text-foreground">{reminder.lastOrder}</span>
+          <span className="mt-1 block font-semibold text-foreground">{formatDate(reminder.lastPurchaseDate)}</span>
         </div>
         <div className="rounded-lg bg-muted/50 px-2.5 py-2">
-          <span className="flex items-center gap-1 text-muted-foreground"><Clock className="h-3.5 w-3.5" /> سفارش بعدی</span>
-          <span className="mt-1 block font-semibold text-foreground">{reminder.nextOrder}</span>
+          <span className="flex items-center gap-1 text-muted-foreground"><Clock className="h-3.5 w-3.5" /> موعد سفارش</span>
+          <span className="mt-1 block font-semibold text-foreground">{formatDate(reminder.dueDate)}</span>
         </div>
       </div>
 
       <div className={cn("mt-2.5 flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs leading-6", overdue ? "bg-amber-50 text-amber-700" : "bg-accent/50 text-accent-foreground")}>
         {overdue ? <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
-        {reminder.note}
+        {note}
       </div>
 
       <div className="mt-3 flex items-center gap-2">
-        <QuantitySelector value={qty} onChange={setQty} size="sm" min={1} max={product.stock} />
+        <QuantitySelector value={qty} onChange={setQty} size="sm" min={1} max={product.stock || 999} />
         <button
-          onClick={() => cart.addItem(product.id, qty)}
+          onClick={() => cart.addItem(product, qty)}
           className={cn(
             "flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-bold transition",
             inCart ? "bg-emerald-50 text-emerald-700" : "bg-primary text-primary-foreground hover:opacity-90"

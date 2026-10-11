@@ -1,27 +1,31 @@
 import React, { useState } from "react";
-import { ChevronDown, Plus, Check, Info, X } from "lucide-react";
+import { ChevronDown, Plus, Check, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import ProductImage from "@/components/ProductImage";
 import QuantitySelector from "@/components/QuantitySelector";
-import {
-  getProduct,
-  suggestionReasons,
-  suggestionLevels,
-  formatPrice,
-  toFa,
-} from "@/data/demoData";
+import { suggestionReasons, suggestionLevels } from "@/lib/recommendation-labels";
+import { formatPrice, toFa } from "@/lib/format";
 import { useCart } from "@/lib/cart-context";
+
+// Stock line; nothing is shown when the catalog has no stock figure.
+export function StockLabel({ stock }) {
+  if (stock === null || stock === undefined) return null;
+  return stock > 0 ? (
+    <span className="text-[11px] font-medium text-emerald-600">موجود ({toFa(stock)} عدد)</span>
+  ) : (
+    <span className="text-[11px] font-medium text-rose-500">ناموجود</span>
+  );
+}
 
 export default function SuggestionCard({ suggestion, onShowDetails, compact = false }) {
   const [qty, setQty] = useState(1);
   const [open, setOpen] = useState(false);
   const cart = useCart();
-  const product = getProduct(suggestion.productId);
-  if (!product) return null;
-  const level = suggestionLevels[suggestion.level];
+  const { product } = suggestion;
+  const level = suggestionLevels[suggestion.level] || suggestionLevels.recommended;
   const inCart = cart.items.some((i) => i.productId === product.id);
 
-  const handleAdd = () => cart.addItem(product.id, qty);
+  const handleAdd = () => cart.addItem(product, qty);
 
   return (
     <div className="flex flex-col rounded-2xl border border-border bg-card p-4 shadow-soft transition hover:shadow-card">
@@ -46,15 +50,11 @@ export default function SuggestionCard({ suggestion, onShowDetails, compact = fa
             </button>
           </div>
           <h3 className="mt-1.5 line-clamp-1 text-sm font-bold text-foreground">{product.name}</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">{product.generic}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">برند: {product.brand}</p>
+          {product.generic && <p className="mt-0.5 text-xs text-muted-foreground">{product.generic}</p>}
+          {product.brand && <p className="mt-0.5 text-xs text-muted-foreground">برند: {product.brand}</p>}
           <div className="mt-2 flex items-center justify-between">
             <span className="text-sm font-semibold text-primary">{formatPrice(product.price)}</span>
-            {product.stock > 0 ? (
-              <span className="text-[11px] font-medium text-emerald-600">موجود ({toFa(product.stock)} عدد)</span>
-            ) : (
-              <span className="text-[11px] font-medium text-rose-500">ناموجود</span>
-            )}
+            <StockLabel stock={product.stock} />
           </div>
         </div>
       </div>
@@ -86,7 +86,7 @@ export default function SuggestionCard({ suggestion, onShowDetails, compact = fa
           )}
 
           <div className="mt-3 flex items-center gap-2">
-            <QuantitySelector value={qty} onChange={setQty} size="sm" min={1} max={product.stock} />
+            <QuantitySelector value={qty} onChange={setQty} size="sm" min={1} max={product.stock || 999} />
             <button
               onClick={handleAdd}
               className={cn(

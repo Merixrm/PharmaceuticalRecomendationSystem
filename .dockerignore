@@ -1,0 +1,8 @@
+# Build context of Dockerfile.api (the project root). Only the API code and
+# its requirements may enter the image; everything else, especially the
+# confidential Data/ directory, stays out.
+*
+!api.py
+!requirements.txt
+!src/
+src/**/__pycache__

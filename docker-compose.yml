@@ -1,19 +1,38 @@
 # ======================================================================
-# Pharmacy Recommendation System - Docker Compose (website only)
+# Pharmacy Recommendation System - Docker Compose
 #
-# Runs the web demo (web-base44), served by nginx.
+# Two services:
+#   api - the Python recommendation engine (api.py), reads ./Data
+#   web - the website (web-base44), served by nginx; it forwards
+#         /rec-api/ requests to the api service
 #
-# On the build machine (after changing the website and IMAGE_TAG):
+# On the build machine (after changing the code and IMAGE_TAG):
 #   docker compose build && docker compose push
 #
-# On the server (pulls the image and starts the website in the background):
+# On the server (pulls the images and starts both services):
 #   docker compose up -d
 #
 # Settings are read from a .env file next to this file (see .env.example).
-# Both machines need `docker login cr.samiansoft.com`.
+# Both machines need `docker login cr.samiansoft.com`. The server also
+# needs the private Data/ files next to this file (see README).
 # ======================================================================
 
 services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: cr.samiansoft.com/pharmacuticalrs-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
+    pull_policy: missing
+    # Customers.csv, SalesResult.csv and (optional) Products.csv. Mounted
+    # read-write because the generic mapping JSON is created or extended here.
+    volumes:
+      - ./Data:/app/Data
+    # Not published on the host: only the web service reaches it.
+    expose:
+      - "8000"
+    restart: unless-stopped
+
   web:
     build: ./web-base44
     # A fixed version tag, so the server runs exactly the pushed build.
@@ -24,5 +43,8 @@ services:
     pull_policy: missing
     ports:
       - "${WEB_PORT:-80}:80"
+    # The site starts at once and shows a loading message until the model is ready.
+    depends_on:
+      - api
     # Start again after a crash or a server reboot, unless stopped by hand.
     restart: unless-stopped

@@ -19,11 +19,12 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 - [Usage](#usage)
 - [Configuration](#configuration)
 - [Using the Code as a Library](#using-the-code-as-a-library)
+- [Web API](#web-api)
 - [Recommendation Logic](#recommendation-logic)
 - [Evaluation Method](#evaluation-method)
 - [Docker Deployment](#docker-deployment)
 - [Testing](#testing)
-- [Web Demo (web-base44)](#web-demo-web-base44)
+- [Web Front-End (web-base44)](#web-front-end-web-base44)
 - [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
 
@@ -44,8 +45,10 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 ```text
 .
 ├── main.py                        # Entry point: builds the model and runs all demos
+├── api.py                         # Web API for the website (FastAPI, under /rec-api)
+├── Dockerfile.api                 # Docker image of the web API
 ├── requirements.txt               # Pinned Python dependencies
-├── docker-compose.yml             # Docker: builds, pushes and runs the website (web-base44)
+├── docker-compose.yml             # Docker: builds, pushes and runs the API and the website
 ├── .env.example                   # Template for the Docker Compose settings (.env)
 ├── src/
 │   ├── config.py                  # Data paths, thresholds, scoring weights, demo inputs
@@ -59,10 +62,13 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── cross_selling.py           # Basket (cross-selling) recommender
 │   ├── homepage.py                # Homepage recommender
 │   ├── evaluation.py              # Source explanations and hold-out evaluation CLI
+│   ├── service.py                 # JSON views of the model and website data for the API
 │   └── tuning.py                  # Scoring-weight tuning CLI (validation/test pharmacies)
 ├── tests/
 │   ├── test_recommendation.py     # Regression tests (use small in-memory fixtures)
-│   └── test_tuning.py             # Tests of the weight tuning
+│   ├── test_tuning.py             # Tests of the weight tuning
+│   ├── test_db_export.py          # Tests of the export helpers
+│   └── test_service.py            # Tests of the web service and the API
 ├── Data/
 │   ├── fake_generic_mapping.json  # Old synthetic generic groups (tracked, no longer used)
 │   ├── generic_mapping.json       # Real generic groups, written by db_export.py (not in Git)
@@ -249,6 +255,14 @@ How it works:
 
 Rerun the tuning whenever the data changes substantially. The weights in `src/config.py` were tuned on the old synthetic generic groups and should be retuned on the exported data.
 
+### Run the web API
+
+```bash
+MPLBACKEND=Agg ./myenv/bin/python -m uvicorn api:app --host 127.0.0.1 --port 8000
+```
+
+The model is built in the background (about three minutes and ~6 GB of RAM on the full data). Meanwhile `http://localhost:8000/rec-api/health` reports `loading`, and it reports `ready` once the API can answer. Interactive documentation is at `http://localhost:8000/rec-api/docs`. See [Web API](#web-api).
+
 ### Use individual modules
 
 Files such as `src/homepage.py`, `src/cross_selling.py` and `src/pipeline.py` provide reusable functions and classes. They have no command-line entry points of their own; use them through `main.py` or import them as shown in [Using the Code as a Library](#using-the-code-as-a-library).
@@ -275,6 +289,7 @@ All settings live in [`src/config.py`](src/config.py).
 | `MIN_REORDER_PATTERN_SAMPLES` | `3` | Minimum purchase gaps of the pharmacy's own (purchases − 1) before its cycle for a generic is trusted |
 | `MIN_REORDER_REGULARITY` | `0.0` | Minimum regularity of the pharmacy's cycle; `0` disables the filter |
 | `MAX_REORDER_OVERDUE_CYCLES` | `1` | Further intervals after the due date during which a reminder is still shown |
+| `MAX_REORDER_REMINDERS` | `10` | Most reminders shown per pharmacy, most due right now first |
 | `RULE_WEIGHT`, `SELF_WEIGHT`, `NEIGHBOR_WEIGHT` | `0.70`, `0.10`, `0.20` | Cross-selling blend (sums to 1) |
 | `SELF_HOME_WEIGHT`, `NEIGHBOR_HOME_WEIGHT`, `POPULARITY_HOME_WEIGHT` | `0.60`, `0.00`, `0.40` | Homepage blend (sums to 1) |
 | `DEMO_PHARMACY_ID`, `DEMO_BASKET` | | Inputs used by `main.py` demos |
@@ -352,6 +367,37 @@ In both modes:
 
 Single-source functions (`fp_growth_based_recommendations`, `self_recommend_products`, `neighbor_recommend_products`) and the explanation tables in `src/evaluation.py` also work at the generic-group level. These explanations are not quality metrics.
 
+## Web API
+
+[`api.py`](api.py) serves the engine over HTTP for the website. It builds the model once, in a background thread, when the server starts, and keeps it in memory. [`src/service.py`](src/service.py) converts engine output into JSON and adds the website data exported by `src/db_export.py`: product names, prices and producers, stock per warehouse, pharmacy profiles and order headers. All routes are under `/rec-api`, because the Base44 development proxy already uses `/api`.
+
+| Method and path | Returns | Used by |
+| --- | --- | --- |
+| `GET /rec-api/health` | `{"status": "loading" \| "ready" \| "error", "error"}` | Status banner, Docker health check |
+| `GET /rec-api/meta` | Data range and counts | Profile, data notice |
+| `GET /rec-api/pharmacies?query=&limit=` | Pharmacies with sales, most active first; `query` matches the name or the code | Pharmacy picker |
+| `GET /rec-api/pharmacies/{id}` | Name, address, phone, town, serving warehouse, location, neighbor and order counts | Profile, sidebar, header |
+| `GET /rec-api/pharmacies/{id}/suggestions?top_n=12` | Homepage recommendations: due reminders, then regular suggestions | Dashboard, suggestions |
+| `POST /rec-api/pharmacies/{id}/cross-sell` | Body `{"products": [31376, ...], "top_n": 12}`; basket recommendations, each with a page `section` | New order |
+| `GET /rec-api/pharmacies/{id}/reorders` | Due reorder reminders | Reorder page, dashboard |
+| `GET /rec-api/pharmacies/{id}/history?limit=&offset=` | Orders, newest first, with status, paid total and paid lines | Purchase history, dashboard |
+| `GET /rec-api/pharmacies/{id}/nearby-trends?top_n=` | Share of neighbors buying each generic and each category; `hidden` below `TREND_MIN_NEIGHBORS` | Nearby trends, dashboard |
+| `GET /rec-api/products?query=&limit=&offset=&pharmacy_id=` | Active products, most purchased first | Products, new-order search |
+| `GET /rec-api/products/{id}?pharmacy_id=` | One product and the other products of its generic group | |
+| `GET /rec-api/rules?limit=&min_lift=` | Strongest association rules, with generic names | |
+
+`pharmacy_id`, where accepted, makes `stock` the stock of that pharmacy's serving warehouse. Unknown pharmacies or products return `404`, and invalid parameters return `422`. While the model is loading or has failed, the data routes return `503`; the website then retries every few seconds.
+
+Each recommendation item contains `type` (`reorder` or `regular`), `product` (`name`, `generic`, `category`, `producer`, `price` and `consumerPrice` in Toman, `stock` and `inStock` for the pharmacy), `level` and `reasons` (for the badge and explanation), `factors` (product-choice features as percentages), the raw `genericScores`, and, for reminders, `lastPurchaseDate`, `dueDate`, `intervalDays` and `overdueDays`.
+
+Things to know:
+
+- **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. If no product of a generic is in stock, the generic is not recommended. Products without a price are recommended and shown without one.
+- **No authentication.** Any caller can read any pharmacy's data by changing the ID. Keep the API on an internal network, and add login and a pharmacy check before exposing it (see [Limitations](#limitations)).
+- Purchase history, stock and prices come from the files loaded at startup; export the data again and restart the API to show newer ones. Reorder reminders follow the live sales file as described in [Live and historical mode](#live-and-historical-mode).
+- Run a single worker (`--workers 1`): each worker would build its own copy of the model.
+- To call the API from another origin, list it in `API_CORS_ORIGINS` (comma-separated). The website normally needs no CORS because it calls `/rec-api` on its own origin through a proxy.
+
 ## Recommendation Logic
 
 1. **Cleaning.** Duplicate rows, invalid identifiers or dates, and invalid or nonpositive quantities are removed before use. The model represents positive purchases; it does not offset returns against earlier purchases.
@@ -371,8 +417,8 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
    - The **regularity score** is `1 − std(gaps) / mean(gaps)` of the pharmacy's own gaps, clipped to [0, 1].
    - A pharmacy–generic pair qualifies only with at least `MIN_REORDER_PATTERN_SAMPLES` gaps (four purchases with the default), a positive median and a regularity score of at least `MIN_REORDER_REGULARITY`.
    - The due date is the last purchase day plus the interval. The reminder is shown from the due date until `MAX_REORDER_OVERDUE_CYCLES` more intervals have passed; after that the pharmacy has most likely stopped buying the generic and the reminder is dropped.
-   - Every reminder inside that window is shown in the reorder section, regardless of score or the regular `top_n` limit.
-   - The `reorder_score` rises toward the due date, then halves for each additional interval, multiplied by regularity. It is explanatory only.
+   - Reminders inside that window are shown in the reorder section, regardless of the regular `top_n` limit: the most due right now (highest `reorder_score`) first, at most `MAX_REORDER_REMINDERS` per pharmacy.
+   - The `reorder_score` rises toward the due date, then halves for each additional interval, multiplied by regularity. It orders the reminders and chooses which ones are shown when there are more than `MAX_REORDER_REMINDERS`.
 
 
 ## Evaluation Method
@@ -386,19 +432,26 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
 
 ## Docker Deployment
 
-Docker is used **only for the website** (`web-base44/`). The Python engine is not dockerized; run it locally as described in [Usage](#usage).
+Docker runs two services, defined in [`docker-compose.yml`](docker-compose.yml):
 
-[`web-base44/Dockerfile`](web-base44/Dockerfile) builds the static site with Vite in standalone mode and serves it with nginx on port 80. The site uses its own demo data (`web-base44/src/data/`), so the container doesn't need the Python engine, the files in `Data/` or a backend.
+| Service | Image | Contents |
+| --- | --- | --- |
+| `api` | `cr.samiansoft.com/pharmacuticalrs-api:<IMAGE_TAG>` | The Python engine and web API ([`Dockerfile.api`](Dockerfile.api)). `./Data` is mounted into the container; it is never copied into the image. The service is not published on the host. |
+| `web` | `cr.samiansoft.com/pharmacuticalrs-web:<IMAGE_TAG>` | The website ([`web-base44/Dockerfile`](web-base44/Dockerfile)), served by nginx on `WEB_PORT`. nginx forwards `/rec-api/` to the `api` service. |
 
-The image, `cr.samiansoft.com/pharmacuticalrs-web:<IMAGE_TAG>`, is built on one machine, pushed to the registry and pulled on the server. [`docker-compose.yml`](docker-compose.yml) covers both steps. You need Docker with Docker Compose v2 (`docker compose`).
+Both images are built on one machine, pushed to the registry and pulled on the server. You need Docker with Docker Compose v2 (`docker compose`).
 
 | File | Purpose |
 | --- | --- |
-| [`docker-compose.yml`](docker-compose.yml) | The `web` service: image name and tag, host port, restart policy |
+| [`docker-compose.yml`](docker-compose.yml) | The `api` and `web` services: image names and tags, data volume, host port, restart policy |
 | [`.env.example`](.env.example) | Template for the `.env` settings file |
+| [`Dockerfile.api`](Dockerfile.api) | Python image that runs `uvicorn api:app` |
+| [`.dockerignore`](.dockerignore) | Lets only `api.py`, `src/` and `requirements.txt` into the API image |
 | [`web-base44/Dockerfile`](web-base44/Dockerfile) | Two-stage build: Node builds `dist/`, nginx serves it |
-| [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, caching, gzip |
+| [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
+
+The server needs **about 6 GB of free RAM** for the API (8 GB or more in total), and the exported data files in `Data/` next to `docker-compose.yml` (see [Export the data from the database](#export-the-data-from-the-database)). The containers never connect to the database.
 
 ### Settings (`.env`)
 
@@ -419,30 +472,31 @@ Both machines must be logged in to the registry:
 docker login cr.samiansoft.com
 ```
 
-### 1. Build and push the image (build machine)
+### 1. Build and push the images (build machine)
 
-After changing the website, raise `IMAGE_TAG` in `.env`, then run:
+After changing the code, raise `IMAGE_TAG` in `.env`, then run:
 
 ```bash
 docker compose build
 docker compose push
 ```
 
-The build downloads the `node:22-slim` and `nginx:stable-alpine` base images from Docker Hub and the npm packages from the npm registry, so the build machine needs access to both. The server only pulls the finished image, so it doesn't need them.
+The build downloads the `node:22-slim`, `nginx:stable-alpine` and `python:3.12-slim` base images from Docker Hub, the npm packages from the npm registry and the Python packages from PyPI, so the build machine needs access to all three. The server only pulls the finished images, so it doesn't need them.
 
-To check the image locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`.
+To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about three minutes after start.
 
-### 2. Start the website (server)
+### 2. Start the services (server)
 
-The server needs only `docker-compose.yml` and `.env`. Cloning the repository is the simplest way to get them:
+The server needs `docker-compose.yml`, `.env` and the data files. Cloning the repository is the simplest way to get the first two:
 
 ```bash
 git clone https://github.com/Merixrm/PharmaceuticalRecomendationSystem.git
 cd PharmaceuticalRecomendationSystem
 cp .env.example .env         # set IMAGE_TAG to the pushed version, and WEB_PORT
-docker compose up -d         # pulls the image and starts the website
-docker compose ps            # web should become "healthy" within about 30 seconds
-sudo systemctl enable docker # start Docker, and so the website, after a reboot
+# copy the files exported by src/db_export.py into Data/
+docker compose up -d         # pulls the images and starts the API and the website
+docker compose ps            # web becomes "healthy" in ~30 s, api in ~3 minutes
+sudo systemctl enable docker # start Docker, and so the services, after a reboot
 ```
 
 Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server has a firewall, allow that port, for example `sudo ufw allow 80/tcp`. With `restart: unless-stopped`, the website restarts after a crash or a reboot, unless it was stopped with `docker compose stop` or `docker compose down`.
@@ -456,6 +510,7 @@ git pull                   # latest docker-compose.yml and .env.example
 # set IMAGE_TAG in .env to the new version
 docker compose up -d       # pulls the new image and replaces the container
 docker compose logs -f web # view website logs
+docker compose logs -f api # view API logs (model loading errors appear here)
 docker compose down        # stop and remove the container
 ```
 
@@ -469,6 +524,8 @@ docker compose down        # stop and remove the container
 | `port is already allocated` or `address already in use` | Another program uses `WEB_PORT`. Stop it, or set a different `WEB_PORT` in `.env`. |
 | The site doesn't open from other computers | Allow `WEB_PORT` in the server firewall, and use the server's IP address, not `localhost`. |
 | Changes don't appear after `docker compose up -d` | The image wasn't rebuilt under a new tag. Raise `IMAGE_TAG`, then build, push and run `docker compose up -d` again. |
+| The site shows "سرویس پیشنهاد در دسترس نیست" | The API failed to start or to build the model. Run `docker compose logs api`; the usual cause is missing files in `Data/`. |
+| The site keeps showing the model-loading message | The model takes about three minutes to build. If it never finishes, check `docker compose logs api` and the server's free memory. |
 
 ## Testing
 
@@ -476,16 +533,24 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, independent datasets and don't require the customer or sales CSV files. They cover data cleaning, rule mining, the temporal split, reorder statistics and reminders, live CSV refresh, both recommenders, product selection, the evaluation metrics and the `main.py` demos.
+The tests use small, independent datasets and don't require the customer or sales CSV files. They cover data cleaning, rule mining, the temporal split, reorder statistics and reminders, live CSV refresh, both recommenders, product selection, the evaluation metrics, the `main.py` demos, the export helpers, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
-## Web Demo (web-base44)
+## Web Front-End (web-base44)
 
-`web-base44/` is a separate React + Vite front-end built on [Base44](https://base44.com). It demonstrates the recommendation experience for a pharmacy: dashboard, suggestions, new order and cart, reorder reminders, purchase history, nearby trends and a product knowledge graph.
+`web-base44/` is a React + Vite front-end built on [Base44](https://base44.com): dashboard, suggestions, new order with cross-selling, reorder reminders, purchase history, nearby trends, products and profile.
 
-- It runs on its own **static demo data** (`web-base44/src/data/`) and does not call or import the Python code.
-- It has its own dependencies (`package.json`), its own `.gitignore` and its own setup instructions. See [`web-base44/README.md`](web-base44/README.md).
-- Python's `requirements.txt` does not apply to it.
-- It is the only part of the project that runs in Docker. See [Docker Deployment](#docker-deployment).
+- These pages read real data from the [Web API](#web-api): product names, generic names, producers, prices in Toman, stock of the pharmacy's warehouse, recommendation reasons, order status and the pharmacy profile. In development, Vite forwards `/rec-api` to `http://localhost:8000`; in Docker, nginx forwards it to the `api` service.
+- There is no link between a login and a pharmacy yet, so the user picks the active pharmacy by name or code (the "تغییر" button in the sidebar). By default, the most active pharmacy is shown.
+- The knowledge-graph page (`/knowledge-graph`) still uses its own demonstration data (`web-base44/src/data/`).
+- It has its own dependencies (`package.json`) and setup instructions. See [`web-base44/README.md`](web-base44/README.md).
+
+To run both locally, start the API ([Run the web API](#run-the-web-api)), then in another terminal:
+
+```bash
+cd web-base44
+npm install
+npm run dev
+```
 
 ## Limitations
 
@@ -493,6 +558,9 @@ The tests use small, independent datasets and don't require the customer or sale
 - The live reorder cache reads a local CSV file; there is no connection to a live sales database.
 - Products first sold after the model was built are recommended only after the model is rebuilt.
 - The model uses positive purchases only; returns are not netted against earlier purchases.
+- The web API has no authentication, and logins are not linked to pharmacies yet: the user picks a pharmacy in the website.
+- Association rules cover only about 300 generics (mostly product families bought together), so most baskets match no rule and cross-selling then relies on the pharmacy's own history and its neighbors.
+- Data quality follows the database: for example, a product whose `GenericName` in the database is wrong is grouped with the wrong generic.
 
 ## Troubleshooting
 

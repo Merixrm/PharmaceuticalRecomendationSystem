@@ -1,8 +1,11 @@
 import React from "react";
 import { X, Check } from "lucide-react";
 import ProductImage from "@/components/ProductImage";
-import { getProduct, suggestionReasons, suggestionLevels, formatPrice, toFa } from "@/data/demoData";
+import { reasonDetails, suggestionLevels } from "@/lib/recommendation-labels";
+import { formatPrice, toFa } from "@/lib/format";
 
+// Product-choice features from the engine (each 0-100, relative to the other
+// products of the same generic group).
 const factorLabels = {
   you: "ترجیح شما",
   recent: "ترجیح اخیر",
@@ -26,18 +29,9 @@ function FactorBar({ label, value, color }) {
 
 export default function SuggestionDetailModal({ suggestion, onClose }) {
   if (!suggestion) return null;
-  const product = getProduct(suggestion.productId);
-  if (!product) return null;
-  const level = suggestionLevels[suggestion.level];
-
-  const detailPoints = [
-    { key: "frequentBuy", text: "شما قبلاً این داروی ژنریک را خریداری کرده‌اید" },
-    { key: "nearbyPopular", text: "داروخانه‌های مشابه این محصول را می‌خرند" },
-    { key: "popular", text: "این محصول در منطقه شما محبوب است" },
-    { key: "recent", text: "خریدهای اخیر شما نشان‌دهنده تمایل به این برند است" },
-    { key: "cartTogether", text: "این محصول معمولاً همراه سفارش فعلی شما خریداری می‌شود" },
-    { key: "trending", text: "این محصول در حال حاضر ترند منطقه شماست" },
-  ].filter((d) => suggestion.reasons.includes(d.key));
+  const { product } = suggestion;
+  const level = suggestionLevels[suggestion.level] || suggestionLevels.recommended;
+  const detailPoints = suggestion.reasons.filter((key) => reasonDetails[key]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog">
@@ -59,7 +53,7 @@ export default function SuggestionDetailModal({ suggestion, onClose }) {
           <ProductImage product={product} size={72} />
           <div className="flex flex-col justify-center">
             <h4 className="text-sm font-bold text-foreground">{product.name}</h4>
-            <p className="text-xs text-muted-foreground">{product.generic}</p>
+            {product.generic && <p className="text-xs text-muted-foreground">{product.generic}</p>}
             <p className="mt-1 text-sm font-semibold text-primary">{formatPrice(product.price)}</p>
           </div>
         </div>
@@ -67,17 +61,17 @@ export default function SuggestionDetailModal({ suggestion, onClose }) {
         <div className="mt-4">
           <h5 className="mb-2 text-sm font-bold text-foreground">دلیل‌های پیشنهاد</h5>
           <ul className="space-y-2">
-            {detailPoints.map((d) => (
-              <li key={d.key} className="flex items-start gap-2 rounded-xl bg-accent/40 px-3 py-2 text-xs leading-6 text-accent-foreground">
+            {detailPoints.map((key) => (
+              <li key={key} className="flex items-start gap-2 rounded-xl bg-accent/40 px-3 py-2 text-xs leading-6 text-accent-foreground">
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                {d.text}
+                {reasonDetails[key]}
               </li>
             ))}
           </ul>
         </div>
 
         <div className="mt-5">
-          <h5 className="mb-3 text-sm font-bold text-foreground">فاکتورهای تأثیرگذار</h5>
+          <h5 className="mb-3 text-sm font-bold text-foreground">فاکتورهای انتخاب این محصول</h5>
           <div className="space-y-3">
             <FactorBar label={factorLabels.you} value={suggestion.factors.you} color="#0d9488" />
             <FactorBar label={factorLabels.recent} value={suggestion.factors.recent} color="#2563eb" />
@@ -85,7 +79,8 @@ export default function SuggestionDetailModal({ suggestion, onClose }) {
             <FactorBar label={factorLabels.overall} value={suggestion.factors.overall} color="#ea580c" />
           </div>
           <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
-            این پیشنهاد بر اساس ترکیب سابقه خرید شما، رفتار داروخانه‌های مشابه و محبوبیت منطقه تولید شده است. شماره‌ها فقط برای نمایش میزان ارتباط هستند.
+            ابتدا گروه دارویی بر اساس سابقه خرید شما، داروخانه‌های نزدیک و محبوبیت کلی انتخاب می‌شود؛ سپس از میان محصولات آن گروه،
+            محصولی با بیشترین امتیاز در این فاکتورها نمایش داده می‌شود. درصدها نسبت به سایر محصولات همان گروه است.
           </p>
         </div>
       </div>

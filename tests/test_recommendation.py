@@ -352,6 +352,22 @@ class IndependentReorderTests(unittest.TestCase):
         self.assertEqual({r["generic_id"] for r in rows},{"B","C"})
         self.assertTrue(all(r["recommendation_type"] == "reorder" for r in rows))
 
+    # Reminders are ordered by reorder score and capped at MAX_REORDER_REMINDERS.
+    def test_reminders_most_due_first_and_capped(self):
+        from unittest.mock import patch
+        import temporal
+        ctx,_,home = fixture()
+        base = pd.Timestamp("2025-01-01")
+        ctx.reorder_stats = {
+            (10, f"G{i}"): {"last_purchase_date": base, "expected_reorder_interval": 7,
+                           "regularity_score": (i + 1) / 20, "n_purchases": 5}
+            for i in range(12)}
+        ctx.generic_to_products.update({f"G{i}": [2] for i in range(12)})
+        with patch.object(temporal, "MAX_REORDER_REMINDERS", 4):
+            rows = home.reorder.recommend(10, "2025-01-08", live=False)
+        self.assertEqual([r["generic_id"] for r in rows], ["G11", "G10", "G9", "G8"])
+        self.assertEqual(len(home.reorder.recommend(10, "2025-01-08", live=False)), 10)
+
     # Live calls read the clock again instead of freezing on the training date.
     def test_clock_advances_without_retraining(self):
         from unittest.mock import patch

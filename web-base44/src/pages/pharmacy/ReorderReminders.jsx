@@ -1,18 +1,23 @@
 import React, { useState } from "react";
-import { RotateCw, Filter } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import ReorderCard from "@/components/pharmacy/ReorderCard";
-import { reorderReminders, toFa } from "@/data/demoData";
+import ApiState from "@/components/ApiState";
+import { useReorders } from "@/api/recommender";
+import { usePharmacyId } from "@/lib/pharmacy-context";
+import { toFa } from "@/lib/format";
 
 const filters = [
   { value: "all", label: "همه" },
-  { value: "overdue", label: "دار تأخیر" },
+  { value: "overdue", label: "دارای تأخیر" },
   { value: "ontime", label: "به‌موقع" },
 ];
 
 export default function ReorderReminders() {
   const [filter, setFilter] = useState("all");
-  const list = reorderReminders.filter((r) =>
-    filter === "all" ? true : filter === "overdue" ? r.overdue > 0 : r.overdue === 0
+  const { pharmacyId } = usePharmacyId();
+  const reorders = useReorders(pharmacyId);
+  const list = (reorders.data?.items ?? []).filter((r) =>
+    filter === "all" ? true : filter === "overdue" ? r.overdueDays > 0 : r.overdueDays === 0
   );
 
   return (
@@ -40,11 +45,19 @@ export default function ReorderReminders() {
         ))}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {list.map((r) => (
-          <ReorderCard key={r.id} reminder={r} />
-        ))}
-      </div>
+      <ApiState
+        query={reorders}
+        isEmpty={() => list.length === 0}
+        emptyText="در حال حاضر یادآوری سررسیدشده‌ای ندارید. یادآوری فقط برای گروه‌هایی ساخته می‌شود که فاصله خریدشان منظم است."
+      >
+        {() => (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {list.map((r) => (
+              <ReorderCard key={r.id} reminder={r} />
+            ))}
+          </div>
+        )}
+      </ApiState>
     </div>
   );
 }
