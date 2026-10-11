@@ -268,13 +268,35 @@ class RecommendationTests(unittest.TestCase):
                   (3,10,2,-1,'2025-01-03'),(4,10,999,1,'2025-02-01')]
             pd.DataFrame(rows).to_csv(root/'sales.csv',header=False,index=False)
             with contextlib.redirect_stdout(io.StringIO()):
-                artifacts=build_pipeline(False, holdout=True, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json')
+                artifacts=build_pipeline(False, holdout=True, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json',products_path=root/'products.csv')
             self.assertEqual(set(artifacts['product_to_generic']), {1})
             self.assertTrue(artifacts['test_data'].Generic_ID.isna().all())
             self.assertEqual(set(artifacts['train_data'].SalesOrders_ID), {1,2})
             self.assertTrue(artifacts['rules'].empty)
             self.assertTrue(artifacts['homepage'].homepage_recommend_products(10))
             self.assertTrue(artifacts['recommender'].cross_selling_recommend_products(10,[]))
+
+    # Verify inactive or deleted products stay in the history but are never recommended.
+    def test_inactive_and_deleted_products_are_not_recommended(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            pd.DataFrame({'MainAccount_ID':[10], 'CompanyType_ID':[5], 'DepID':[1],
+                          'LatitudePoint':[35.7], 'LongitudePoint':[51.4]}).to_csv(root/'customers.csv',index=False)
+            rows=[(1,10,1,1,'2025-01-01'),(1,10,3,1,'2025-01-01'),(2,10,2,1,'2025-01-02'),
+                  (3,10,4,1,'2025-01-03'),(4,10,1,1,'2025-02-01')]
+            pd.DataFrame(rows).to_csv(root/'sales.csv',header=False,index=False)
+            (root/'mapping.json').write_text(json.dumps({"1":"GEN-1","2":"GEN-1","3":"P-3","4":"P-4"}))
+            pd.DataFrame({'ProductMain_ID':[1,2,3,4], 'is_active':[True,False,True,True],
+                          'is_deleted':[False,False,True,False]}).to_csv(root/'products.csv',index=False)
+            with contextlib.redirect_stdout(io.StringIO()):
+                artifacts=build_pipeline(False, customers_path=root/'customers.csv',sales_path=root/'sales.csv',
+                                         mapping_path=root/'mapping.json',products_path=root/'products.csv')
+            self.assertEqual(artifacts['product_to_generic'][2], 'GEN-1')   # history keeps product 2
+            self.assertEqual(artifacts['ctx'].generic_to_products, {'GEN-1':[1], 'P-4':[4]})
+            rows = artifacts['homepage'].homepage_recommend_products(10, 10)
+            self.assertTrue(rows)
+            self.assertTrue({r['selected_product_id'] for r in rows} <= {1, 4})
 
     # Verify the default serving pipeline fits every invoice and holds nothing out.
     def test_pipeline_fits_all_invoices_by_default(self):
@@ -285,7 +307,7 @@ class RecommendationTests(unittest.TestCase):
             rows=[(1,10,1,1,'2025-01-01'),(2,10,1,1,'2025-01-02'),(4,10,999,1,'2025-02-01')]
             pd.DataFrame(rows).to_csv(root/'sales.csv',header=False,index=False)
             with contextlib.redirect_stdout(io.StringIO()):
-                artifacts=build_pipeline(False, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json')
+                artifacts=build_pipeline(False, customers_path=root/'customers.csv',sales_path=root/'sales.csv',mapping_path=root/'mapping.json',products_path=root/'products.csv')
             self.assertEqual(set(artifacts['product_to_generic']), {1, 999})
             self.assertEqual(set(artifacts['train_data'].SalesOrders_ID), {1,2,4})
             self.assertTrue(artifacts['test_data'].empty)
