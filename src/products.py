@@ -27,6 +27,27 @@ def own_group(product_id):
     return f"P-{int(product_id)}"
 
 
+# Return the IDs of products that must not be recommended (inactive or deleted
+# in the exported catalog); an absent catalog blocks nothing.
+def load_blocked_products(path):
+    path = Path(path) if path is not None else None
+    if path is None or not path.exists():
+        return set()
+    catalog = pd.read_csv(path, usecols=["ProductMain_ID", "is_active", "is_deleted"])
+    blocked = ~catalog["is_active"].astype(bool) | catalog["is_deleted"].astype(bool)
+    return set(catalog.loc[blocked, "ProductMain_ID"].astype(int))
+
+
+# Keep only recommendable products in each generic; drop generics left empty.
+def recommendable_groups(generic_to_products, blocked):
+    groups = {}
+    for generic, products in generic_to_products.items():
+        allowed = [product for product in products if product not in blocked]
+        if allowed:
+            groups[generic] = allowed
+    return groups
+
+
 # Map products to the generic groups stored at mapping_path (written by
 # src/db_export.py); products missing from it each form a group of their own.
 def build_generic_mapping(product_ids, mapping_path=None):

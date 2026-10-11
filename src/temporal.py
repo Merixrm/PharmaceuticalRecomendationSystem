@@ -171,7 +171,8 @@ class ReorderRecommender:
                 continue
             product = self.ctx.product_graph_ranker.select_product(pharmacy_id, generic)
             if product is None:
-                raise ValueError(f"Cannot resolve due generic {generic} to a product.")
+                # Every product of the generic is inactive or deleted.
+                continue
             score = compute_reorder_score(pharmacy_id, generic, date, reorder_stats)
             rows.append({"generic_id": generic, "generic_score": score, **product,
                          "recommendation_type": "reorder", "source": ["reorder"],

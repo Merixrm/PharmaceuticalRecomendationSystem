@@ -13,7 +13,7 @@ from association_rules import (
     mine_frequent_itemsets,
     print_transaction_preview,
 )
-from config import CUSTOMERS_CSV, SALES_CSV, GENERIC_MAPPING_PATH
+from config import CUSTOMERS_CSV, GENERIC_MAPPING_PATH, PRODUCTS_CSV, SALES_CSV
 from cross_selling import CrossSellingRecommender
 from data_preparation import (
     build_baskets,
@@ -40,7 +40,12 @@ from geospatial import (
     print_neighbor_summary,
 )
 from homepage import HomepageRecommender
-from products import build_generic_mapping, ProductGraphRanker
+from products import (
+    build_generic_mapping,
+    load_blocked_products,
+    ProductGraphRanker,
+    recommendable_groups,
+)
 from temporal import build_reorder_stats, LiveReorderHistory
 
 
@@ -129,7 +134,8 @@ def build_context(
 # model is fitted on all invoices (for serving); holdout=True fits it on the
 # earlier invoices only and keeps the later ones as test_data for evaluation.
 def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
-                   sales_path=SALES_CSV, mapping_path=GENERIC_MAPPING_PATH):
+                   sales_path=SALES_CSV, mapping_path=GENERIC_MAPPING_PATH,
+                   products_path=PRODUCTS_CSV):
     # ==========================================================
     # 1) Load and merge the raw data
     # ==========================================================
@@ -161,6 +167,10 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
     train_data["Generic_ID"] = train_data["ProductMain_ID"].map(product_to_generic)
     test_data["Generic_ID"] = test_data["ProductMain_ID"].map(product_to_generic)
     merged_data["Generic_ID"] = merged_data["ProductMain_ID"].map(product_to_generic)
+    # Inactive or deleted products stay in the purchase history, but only the
+    # remaining products of each generic can be selected and recommended.
+    generic_to_products = recommendable_groups(
+        generic_to_products, load_blocked_products(products_path))
 
     # ==========================================================
     # 3) EDA
