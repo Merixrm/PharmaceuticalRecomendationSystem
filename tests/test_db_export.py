@@ -1,0 +1,64 @@
+"""Check the database export's value cleaning and derived data without a database."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from db_export import (
+    clean_text,
+    format_date,
+    format_qty,
+    read_env,
+    real_generic_mapping,
+    serving_warehouses,
+    to_toman,
+)
+
+
+# Verify the pure helpers of src/db_export.py.
+class DbExportTests(unittest.TestCase):
+    # Real codes group brands; catch-all, placeholder and missing codes do not.
+    def test_real_generic_mapping(self):
+        products = pd.DataFrame({
+            "ProductMain_ID": [1, 2, 3, 4, 5, 6],
+            "generic_code": ["571", " 571\t", "2101", None, "0", "8256"],
+        })
+        self.assertEqual(real_generic_mapping(products, frozenset({"2101"})), {
+            1: "GEN-571", 2: "GEN-571", 3: "P-3", 4: "P-4", 5: "P-5", 6: "GEN-8256"})
+
+    # The warehouse with most recent orders wins; older orders and ties are handled.
+    def test_serving_warehouses(self):
+        orders = pd.DataFrame([
+            (1, 10, "2025-01-01", 7), (2, 10, "2025-01-02", 7), (3, 10, "2025-01-03", 7),
+            (4, 10, "2025-06-01", 8), (5, 10, "2025-06-02", 8),        # older orders fall outside 90 days
+            (6, 20, "2025-03-01", 1), (7, 20, "2025-03-05", 2),        # tie: the latest order wins
+            (8, 30, "2025-03-01", None),
+        ], columns=["SalesOrders_ID", "MainAccount_ID", "CreateDate", "WareHouse_ID"])
+        result = serving_warehouses(orders, days=90)
+        self.assertEqual(result.to_dict(), {10: 8, 20: 2})
+
+    # Database text, money, quantities and dates are normalized for the CSV files.
+    def test_value_cleaning(self):
+        self.assertEqual(clean_text(" قرص\tفوروزمايد \n 40 "), "قرص فوروزمايد 40")
+        self.assertIsNone(clean_text("  "))
+        self.assertEqual(to_toman(1211970), 121197)
+        self.assertIsNone(to_toman(None))
+        self.assertEqual(format_qty(12.0), "12")
+        self.assertEqual(format_qty(2.5), "2.5")
+        self.assertEqual(format_date(pd.Timestamp("2025-03-29 10:33:03.14")), "2025-03-29 10:33:03.140")
+
+    # .env parsing skips comments and keeps values with "=" in them.
+    def test_read_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text("# comment\nDB_HOST=127.0.0.1\n\nDB_PASSWORD='a=b'\n", encoding="utf-8")
+            self.assertEqual(read_env(path), {"DB_HOST": "127.0.0.1", "DB_PASSWORD": "a=b"})
+
+
+if __name__ == "__main__":
+    unittest.main()

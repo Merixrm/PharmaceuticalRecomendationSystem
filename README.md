@@ -54,7 +54,8 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── geospatial.py              # Pharmacy locations and nearby-pharmacy lookup
 │   ├── association_rules.py       # FP-Growth mining and rule indexing
 │   ├── temporal.py                # Reorder statistics, live reorder cache, reminders
-│   ├── products.py                # Synthetic generic mapping and product selection
+│   ├── products.py                # Generic mapping loader and product selection
+│   ├── db_export.py               # Exports model and website data from the sales database
 │   ├── cross_selling.py           # Basket (cross-selling) recommender
 │   ├── homepage.py                # Homepage recommender
 │   ├── evaluation.py              # Source explanations and hold-out evaluation CLI
@@ -63,9 +64,11 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── test_recommendation.py     # Regression tests (use small in-memory fixtures)
 │   └── test_tuning.py             # Tests of the weight tuning
 ├── Data/
-│   ├── fake_generic_mapping.json  # Persistent synthetic generic assignments (tracked)
-│   ├── Customers.csv              # Private: not in Git, supply locally
-│   └── SalesResult.csv            # Private: not in Git, supply locally
+│   ├── fake_generic_mapping.json  # Old synthetic generic groups (tracked, no longer used)
+│   ├── generic_mapping.json       # Real generic groups, written by db_export.py (not in Git)
+│   ├── Customers.csv              # Written by db_export.py (private, not in Git)
+│   ├── SalesResult.csv            # Written by db_export.py (private, not in Git)
+│   └── Products.csv, Stock.csv, Pharmacies.csv, Orders.csv  # Website data (private, not in Git)
 └── web-base44/                    # Separate web front-end (Node.js / React), with its Dockerfile
 ```
 
@@ -73,7 +76,7 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 
 - **Python 3.12**
 - The packages in [`requirements.txt`](requirements.txt): `pandas`, `numpy`, `matplotlib`, `scikit-learn` and `mlxtend`
-- The two private input CSV files described in [Input Data](#input-data). Only needed to run the model or the evaluation; the tests don't use them.
+- The private input files described in [Input Data](#input-data), exported from the sales database. Only needed to run the model or the evaluation; the tests don't use them.
 
 ## Installation
 
@@ -104,7 +107,7 @@ The commands in this README call the virtual environment's Python directly, so a
 
 ## Input Data
 
-Place these files in `Data/` before running the application or the evaluation. They contain confidential customer and sales records, so `.gitignore` keeps them out of Git and you must supply them locally.
+The files in `Data/` contain confidential customer and sales records, so `.gitignore` keeps them out of Git. They are produced from the company's SQL Server database with `src/db_export.py` (see [Export the data from the database](#export-the-data-from-the-database)). The model reads `Customers.csv`, `SalesResult.csv` and `generic_mapping.json`; the other exported files are for the website.
 
 ### `Data/Customers.csv`
 
@@ -142,9 +145,45 @@ Example rows:
 
 For the evaluation (`holdout=True`), sales must span more than one timestamp so they can be split by time.
 
-### `Data/fake_generic_mapping.json`
+### `Data/generic_mapping.json`
 
-A tracked file that maps each product ID to a **synthetic** generic group (for example `"31376": "GEN-00115"`). It is created on the first run and extended when new products appear. Keep it between runs so group assignments stay stable. See [Recommendation Logic](#recommendation-logic), point 4.
+Maps each product ID to its generic group, for example `"37345": "GEN-571"` (furosemide 40 mg tablets, shared by all its brands) or `"38896": "P-38896"` (a group of its own). See [Recommendation Logic](#recommendation-logic), point 4. A product missing from this file is treated as a group of its own.
+
+### Website data
+
+| File | One row per | Main columns |
+| --- | --- | --- |
+| `Products.csv` | product | `name`, `generic_code`, `generic_name`, `generic_id`, `category`, `producer`, `price_toman`, `consumer_price_toman`, `is_active`, `is_deleted` |
+| `Stock.csv` | warehouse and product with stock | `WareHouse_ID`, `ProductMain_ID`, `available` (on hand minus reserved) |
+| `Pharmacies.csv` | served pharmacy | `name`, `address`, `phone`, `mobile`, `town`, `province`, `warehouse_id`, `warehouse_title` |
+| `Orders.csv` | order | `SalesOrders_ID`, `MainAccount_ID`, `CreateDate`, `WareHouse_ID`, `status`, `net_amount_toman` |
+
+Prices are converted from Rial (database) to Toman (website). A pharmacy's `warehouse_id` is the warehouse it ordered from most often in the `SERVING_WAREHOUSE_DAYS` before its latest order; its stock is that warehouse's stock.
+
+### Export the data from the database
+
+1. Fill in the `DB_*` settings in `.env` (see `.env.example`). Never commit `.env`: it holds the database password.
+2. Open the SSH tunnel to the database in a separate terminal and keep it open, for example:
+
+   ```bash
+   ssh <ssh-user>@<ssh-server> -p <ssh-port> -L 127.0.0.1:6033:<db-host>:<db-port>
+   ```
+
+3. Run the export (it only reads from the database):
+
+   ```bash
+   ./myenv/bin/python src/db_export.py                      # from EXPORT_START_DATE
+   ./myenv/bin/python src/db_export.py --start 2026-01-01   # another start date
+   ```
+
+What is exported:
+
+- **Sales** (`WM.SalesOrders`, `WM.SalesOrderDetails`, `Product.BarcodeMain`): undeleted, non-draft orders of customers of type `CUSTOMER_COMPANY_TYPE`, with their undeleted lines with a positive quantity. Free gift lines (`IsSysOffer = 1`) are left out, because the pharmacy did not choose them.
+- **Customers and pharmacies** (`Accounts.MainAccount`): the customers of type `CUSTOMER_COMPANY_TYPE`.
+- **Products** (`Product.ProductMain`): price of the newest priced barcode, therapeutic category (`Product.RemedyCategory`) and producer.
+- **Stock** (`WM.Stock`), **orders** and their status (`WM.SalesOrders_StateInfo`).
+
+Every file is first written next to its target and then moved into place, so the model never reads a half-written file.
 
 ## Usage
 
@@ -208,7 +247,7 @@ How it works:
 4. It prints the metrics of the current and the tuned weights on **both** halves. Only the test half shows whether the improvement is real: it played no part in choosing the weights.
 5. It prints the suggested settings. Nothing is written automatically; copy them into `src/config.py` if the test half confirms the improvement.
 
-Rerun the tuning whenever the data changes substantially, in particular once real generic groups replace the synthetic ones: weights tuned on the synthetic groups do not carry over.
+Rerun the tuning whenever the data changes substantially. The weights in `src/config.py` were tuned on the old synthetic generic groups and should be retuned on the exported data.
 
 ### Use individual modules
 
@@ -221,10 +260,15 @@ All settings live in [`src/config.py`](src/config.py).
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `CUSTOMERS_CSV`, `SALES_CSV`, `GENERIC_MAPPING_PATH` | files in `Data/` | Input file locations |
+| `PRODUCTS_CSV`, `STOCK_CSV`, `PHARMACIES_CSV`, `ORDERS_CSV` | files in `Data/` | Website data written by `src/db_export.py` |
+| `EXPORT_START_DATE` | `2025-01-01` | First invoice date exported (`--start` overrides it) |
+| `CUSTOMER_COMPANY_TYPE` | `5` | Customer type exported (5 = regular private customers) |
+| `CATCH_ALL_GENERIC_CODES` | `2100`, `2101`, `8000` | Generic codes that are broad categories; their products get groups of their own |
+| `SERVING_WAREHOUSE_DAYS` | `90` | Window for choosing a pharmacy's serving warehouse |
+| `RIAL_PER_TOMAN` | `10` | Currency conversion for prices |
 | `NEIGHBOR_RADIUS_KM` | `1` | Radius for "nearby pharmacies" |
 | `FP_MIN_SUPPORT` | `0.0003` | Minimum FP-Growth itemset support |
 | `RULE_MIN_CONFIDENCE` / `RULE_MIN_LIFT` | `0.4` / `1.2` | Association-rule filters |
-| `GENERIC_ID_SEED` / `GENERIC_PRODUCTS_PER_GROUP` | `42` / `3` | Synthetic generic grouping of new products |
 | `RECENT_PREFERENCE_DAYS` | `90` | Window for the recent-preference product signal |
 | `PHARMACY_PREFERENCE_WEIGHT`, `RECENT_PREFERENCE_WEIGHT`, `LOCAL_POPULARITY_WEIGHT`, `GLOBAL_POPULARITY_WEIGHT` | `0.20`, `0.20`, `0.30`, `0.30` | Product selection within a generic |
 | `TEMPORAL_SPLIT_RATIO` | `0.8` | Fraction of the **date range** used for training in evaluation (`holdout=True`) only |
@@ -275,7 +319,7 @@ Fields present in every item:
 
 | Field | Description |
 | --- | --- |
-| `generic_id` | Recommended synthetic generic group, e.g. `GEN-00115` |
+| `generic_id` | Recommended generic group, e.g. `GEN-571`, or `P-<product id>` for a product in a group of its own |
 | `generic_score` | Score used to rank the generic |
 | `generic_scores` | Per-source components of `generic_score` |
 | `selected_product_id` | Product chosen to represent the generic |
@@ -313,13 +357,13 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
 1. **Cleaning.** Duplicate rows, invalid identifiers or dates, and invalid or nonpositive quantities are removed before use. The model represents positive purchases; it does not offset returns against earlier purchases.
 2. **Chronological split (evaluation only).** With `holdout=True`, invoices are split by time; the default serving model is trained on all of them. The cutoff is the start of the date range plus 80% of its duration, rather than 80% of rows or invoices. Each invoice must have a single timestamp. Data with only one timestamp is rejected with an explicit error.
 3. **Training-only statistics.** Regular recommendation statistics, association rules, product preferences and historical reorder patterns are built only from training data (all invoices by default, the earlier ones with `holdout=True`). Live reorder reminders use the latest available sales separately. Single-product invoices and infrequent products remain in the history; the FP-Growth support threshold controls the frequency required for pattern extraction.
-4. **Synthetic generic groups.** Generic groups are **deliberately synthetic** until real metadata is available. Products are shuffled with a fixed seed and grouped three at a time. The mapping is stored in `Data/fake_generic_mapping.json`. New products receive new groups without changing existing assignments, and changing the seed doesn't change groups that are already registered. Keep this file between runs for stability. Only training products can be recommended, even if the registry contains additional products.
+4. **Real generic groups.** Products that share a generic code (`Product.ProductMain.GenericCode`, for example all brands of furosemide 40 mg tablets) form one group `GEN-<code>` and are treated as substitutes. Products without a code, with the placeholder code `0` or with one of the `CATCH_ALL_GENERIC_CODES` (food supplements, herbal medicines, medical devices, which are broad categories rather than substitutes) each form a group of their own `P-<product id>`. The mapping is written to `Data/generic_mapping.json` by the export. Only training products can be recommended, even if the mapping contains additional products.
 5. **Cross-selling score.** Regular cross-selling combines three normalized sources:
    - association rules (weight 0.70): the strongest applicable rule's `confidence × log(1 + lift)`, divided by the maximum over all rules
    - pharmacy history (weight 0.10): the generic's invoice count relative to the pharmacy's most frequent generic
    - neighbor history (weight 0.20): the fraction of nearby pharmacies that bought the generic
 
-   The weights were chosen with `src/tuning.py` (see [Tune the scoring weights](#tune-the-scoring-weights)) on the synthetic generic groups. Generic groups already in the basket are excluded.
+   The weights were chosen with `src/tuning.py` (see [Tune the scoring weights](#tune-the-scoring-weights)) on the old synthetic generic groups; retune them on the exported data. Generic groups already in the basket are excluded.
 6. **Homepage score.** Homepage recommendations combine pharmacy history (0.60), neighbor history (0.00) and overall popularity (0.40), as chosen with `src/tuning.py`. Neighbor history is kept as a source, so a retuning can bring it back. Purchase frequency is measured by distinct invoices.
 7. **Generic first, then product.** Both outputs rank generic groups first, then select one product from each group. Product selection uses historical preference, purchases in the last 90 days of training, local popularity and overall popularity. The product selection score does not change the generic ranking.
 8. **Reorder reminders.** Reorder is an independent reminder component shared by both engines:
@@ -330,7 +374,6 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
    - Every reminder inside that window is shown in the reorder section, regardless of score or the regular `top_n` limit.
    - The `reorder_score` rises toward the due date, then halves for each additional interval, multiplied by regularity. It is explanatory only.
 
-The synthetic mapping is for development and does not represent real product similarity. When real metadata becomes available, replace the mapping input, rebuild the model and rerun the evaluation.
 
 ## Evaluation Method
 
@@ -446,7 +489,7 @@ The tests use small, independent datasets and don't require the customer or sale
 
 ## Limitations
 
-- Generic groups are synthetic (see point 4 above) and do not reflect real pharmacological equivalence.
+- About a third of sales are products in groups of their own (catch-all codes or no code), so no substitutes are known for them.
 - The live reorder cache reads a local CSV file; there is no connection to a live sales database.
 - Products first sold after the model was built are recommended only after the model is rebuilt.
 - The model uses positive purchases only; returns are not netted against earlier purchases.
@@ -455,7 +498,9 @@ The tests use small, independent datasets and don't require the customer or sale
 
 | Problem | Cause and fix |
 | --- | --- |
-| `FileNotFoundError` for `Customers.csv` or `SalesResult.csv` | Place both files in `Data/` (see [Input Data](#input-data)). |
+| `FileNotFoundError` for `Customers.csv` or `SalesResult.csv` | Export them with `src/db_export.py` (see [Export the data from the database](#export-the-data-from-the-database)). |
+| `RuntimeError: Set DB_... in .env` | Fill in the missing database settings in `.env`. |
+| Export fails to connect | Check that the SSH tunnel is open and listening on `DB_HOST:DB_PORT`. |
 | `KeyError: 'CompanyType_ID'` or `'DepID'` | `Customers.csv` must include these columns, even though they are dropped. |
 | `ValueError: Each invoice must have one CreateDate ...` | An invoice has lines with different timestamps; fix the source data. |
 | `ValueError: Temporal evaluation needs at least two distinct invoice dates.` | The sales file covers only one timestamp. |

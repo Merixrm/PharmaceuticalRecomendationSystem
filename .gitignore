@@ -6,10 +6,12 @@
 # ----------------------------------------------------------------------
 # Private input data
 # Customer and sales records are confidential and must never be committed.
-# Only the synthetic generic mapping (Data/fake_generic_mapping.json) is
-# tracked, so generic-group assignments stay stable across clones.
+# Everything src/db_export.py writes comes from the company database, so the
+# generated generic mapping is ignored as well. Only the old synthetic mapping
+# (Data/fake_generic_mapping.json) is tracked.
 # ----------------------------------------------------------------------
 /Data/*.csv
+/Data/generic_mapping.json
 # Temporary file written while the generic mapping is saved atomically.
 /Data/*.tmp
 

@@ -1,15 +1,12 @@
-"""Create persistent fake generic groups and select products within each group."""
+"""Load the generic group of each product and select products within each group."""
 
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
-import random
 
 import pandas as pd
 
 from config import (
-    GENERIC_ID_SEED,
-    GENERIC_PRODUCTS_PER_GROUP,
     GLOBAL_POPULARITY_WEIGHT,
     LOCAL_POPULARITY_WEIGHT,
     PHARMACY_PREFERENCE_WEIGHT,
@@ -25,26 +22,21 @@ DEFAULT_WEIGHTS = {
 }
 
 
-# Persist fake generic assignments; append new groups without changing existing assignments.
-def build_generic_mapping(product_ids, seed=GENERIC_ID_SEED, mapping_path=None):
+# Return the group of each product as "P-<product id>" (a group of its own).
+def own_group(product_id):
+    return f"P-{int(product_id)}"
+
+
+# Map products to the generic groups stored at mapping_path (written by
+# src/db_export.py); products missing from it each form a group of their own.
+def build_generic_mapping(product_ids, mapping_path=None):
     path = Path(mapping_path) if mapping_path is not None else None
     registry = {}
     if path is not None and path.exists():
         registry = {int(k): v for k, v in json.loads(path.read_text()).items()}
     products = sorted({int(p) for p in product_ids})
-    new_products = [p for p in products if p not in registry]
-    random.Random(seed).shuffle(new_products)
-    next_id = max((int(v.removeprefix("GEN-")) for v in registry.values()), default=0) + 1
-    for offset in range(0, len(new_products), GENERIC_PRODUCTS_PER_GROUP):
-        generic = f"GEN-{next_id:05d}"
-        for product in new_products[offset:offset + GENERIC_PRODUCTS_PER_GROUP]:
-            registry[product] = generic
-        next_id += 1
-    if path is not None and (new_products or not path.exists()):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(registry, indent=2, sort_keys=True) + "\n")
-        temporary.replace(path)
+    for product in products:
+        registry.setdefault(product, own_group(product))
     product_to_generic = {p: registry[p] for p in products}
     generic_to_products = defaultdict(list)
     for product, generic in product_to_generic.items():
