@@ -13,7 +13,7 @@ from association_rules import (
     mine_frequent_itemsets,
     print_transaction_preview,
 )
-from config import CUSTOMERS_CSV, GENERIC_MAPPING_PATH, PRODUCTS_CSV, SALES_CSV
+from config import CUSTOMERS_CSV, GENERIC_MAPPING_PATH, PRODUCTS_CSV, SALES_CSV, USE_PURCHASE_MODEL
 from cross_selling import CrossSellingRecommender
 from data_preparation import (
     build_baskets,
@@ -46,6 +46,7 @@ from products import (
     ProductGraphRanker,
     recommendable_groups,
 )
+from purchase_model import PurchaseModel, PurchaseScores
 from temporal import build_reorder_stats, LiveReorderHistory
 
 
@@ -81,6 +82,10 @@ class RecommenderContext:
     product_to_generic: dict = field(default_factory=dict)
     generic_to_products: dict = field(default_factory=dict)
     product_graph_ranker: object = None
+
+    # purchase model predictions (purchase_model.PurchaseScores) at the
+    # reference date, or None to use the history-based engines
+    purchase_scores: object = None
 
 
 # Bundle training statistics and model components into a shared context.
@@ -320,6 +325,22 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
         product_graph_ranker=product_graph_ranker,
     )
     ctx.live_reorder_history = LiveReorderHistory(sales_path, product_to_generic)
+
+    # ==========================================================
+    # 9) Purchase model — trained on past snapshots of TRAIN only
+    # ==========================================================
+    if USE_PURCHASE_MODEL:
+        if verbose:
+            print("\n" + "=" * 90)
+            print("Purchase Model")
+            print("=" * 90)
+        purchase_model = PurchaseModel(train_data, reference_date, product_to_generic)
+        if purchase_model.classifier is not None:
+            ctx.purchase_scores = PurchaseScores(purchase_model, train_data, reference_date,
+                                                 product_graph_ranker.generic_to_products)
+        if verbose:
+            print("  Trained." if ctx.purchase_scores is not None
+                  else "  Too little data; using the history-based engines.")
     recommender = CrossSellingRecommender(ctx)
     homepage = HomepageRecommender(ctx)
 

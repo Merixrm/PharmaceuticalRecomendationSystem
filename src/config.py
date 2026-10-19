@@ -15,6 +15,10 @@ PRODUCTS_CSV = DATA_DIR / "Products.csv"
 STOCK_CSV = DATA_DIR / "Stock.csv"
 PHARMACIES_CSV = DATA_DIR / "Pharmacies.csv"
 ORDERS_CSV = DATA_DIR / "Orders.csv"
+# Hand-checked corrections of the database's generic codes (tracked in Git;
+# applied by src/db_export.py) and the list of suspicious products to check.
+GENERIC_OVERRIDES_CSV = DATA_DIR.parent / "generic_overrides.csv"
+GENERIC_REVIEW_CSV = DATA_DIR / "generic_review.csv"
 
 # ----------------------------------------------------------------------
 # Sales CSV columns (the raw file has no header row)
@@ -49,6 +53,13 @@ RULE_MIN_LIFT = 1.2
 #   rather than real generics (food supplements, herbal medicines, medical
 #   devices). Their products, like products without a code, each form a
 #   group of their own instead of being treated as substitutes.
+# CATCH_ALL_GENERIC_NAME: GenericName of such a category (matched on the
+#   name's letters only, so "_FOOD SUPPLEMENTS", "'FOODSUPPLEMENT" and
+#   "Food suplemant" match).
+#   Many other codes are categories too (80017, 20000, 55555, ...): a code
+#   counts as one when at least CATCH_ALL_MIN_SHARE of its products that
+#   have a GenericName carry a category name. A real generic with a single
+#   mislabeled product stays a group.
 # SERVING_WAREHOUSE_DAYS: a pharmacy's serving warehouse is the one it
 #   ordered from most often in this many days before its last order; its
 #   stock is the stock shown to and recommended for that pharmacy.
@@ -57,6 +68,8 @@ RULE_MIN_LIFT = 1.2
 EXPORT_START_DATE = "2025-01-01"
 CUSTOMER_COMPANY_TYPE = 5
 CATCH_ALL_GENERIC_CODES = frozenset({"2100", "2101", "8000"})
+CATCH_ALL_GENERIC_NAME = r"FOOD ?SUPP?L[EA]M[EA]NTS?|HERBAL ?MEDICINES?|MEDICAL ?DEVICES?|COSMETICS?"
+CATCH_ALL_MIN_SHARE = 0.5
 SERVING_WAREHOUSE_DAYS = 90
 RIAL_PER_TOMAN = 10
 
@@ -102,6 +115,34 @@ MIN_REORDER_PATTERN_SAMPLES = 3
 MIN_REORDER_REGULARITY = 0.0
 MAX_REORDER_OVERDUE_CYCLES = 1
 MAX_REORDER_REMINDERS = 10
+
+# ----------------------------------------------------------------------
+# Purchase model (src/purchase_model.py)
+# PURCHASE_HORIZON_DAYS: the model predicts purchases within this many days.
+# PURCHASE_LOOKBACK_DAYS: history used for each pharmacy-generic pair; pairs
+#   not bought in this window are not candidates.
+# PURCHASE_TRAINING_SNAPSHOTS: past snapshots the model is trained on, each
+#   PURCHASE_HORIZON_DAYS apart, ending at the last training date.
+# ----------------------------------------------------------------------
+# USE_PURCHASE_MODEL: rank reminders, homepage and cross-selling with the
+#   purchase model; False keeps the history-based blends.
+USE_PURCHASE_MODEL = True
+PURCHASE_HORIZON_DAYS = 30
+PURCHASE_LOOKBACK_DAYS = 365
+PURCHASE_TRAINING_SNAPSHOTS = 2
+# PURCHASE_POPULAR_CANDIDATES: most widely bought products added as candidates
+#   for every active pharmacy, besides its own products.
+# PURCHASE_NEGATIVE_SAMPLE: share of the pairs not bought kept for training.
+PURCHASE_POPULAR_CANDIDATES = 100
+PURCHASE_NEGATIVE_SAMPLE = 0.25
+# REORDER_MIN_PROBABILITY: a reorder reminder is shown for one of the
+#   pharmacy's own generics when the model gives at least this probability
+#   that it is bought within PURCHASE_HORIZON_DAYS.
+# PURCHASE_RULE_WEIGHT: cross-selling ranks generics by purchase probability
+#   plus this weight times the association-rule score, so a matching rule
+#   comes first and the pharmacy's likely purchases fill the rest.
+REORDER_MIN_PROBABILITY = 0.25
+PURCHASE_RULE_WEIGHT = 3.0
 
 # ----------------------------------------------------------------------
 # Regular cross-selling weights (sum to 1; reorder is displayed separately)

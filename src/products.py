@@ -170,3 +170,53 @@ class ProductGraphRanker:
             "product_scores": features,
             "graph": graph,
         }
+
+    # Return the given product of a generic with its explanation, or the
+    # regular selection when it can't be offered (out of stock, inactive,
+    # deleted or not in the generic) or no product is given.
+    def select_given(self, pharmacy_id, generic_id, product_id):
+        graph = self.build_graph(pharmacy_id, generic_id)
+        features = graph["edges"]["pharmacy_to_product"].get(product_id)
+        if features is None:
+            return self.select_product(pharmacy_id, generic_id)
+        return {
+            "selected_product_id": product_id,
+            "product_score": features["final_score"],
+            "product_scores": features,
+            "graph": graph,
+        }
+
+    # Return the product a pharmacy usually buys in a generic, for a reorder
+    # reminder: the one it bought most in the last RECENT_PREFERENCE_DAYS, then
+    # most overall. Only when none of its own products can be offered (out of
+    # stock, inactive or deleted) does the regular selection pick a substitute;
+    # it is then marked with the usual product it replaces ("usual_product_id",
+    # None when the pharmacy bought no recommendable product of the generic).
+    def select_usual_product(self, pharmacy_id, generic_id):
+        graph = self.build_graph(pharmacy_id, generic_id)
+        products = graph["edges"]["pharmacy_to_product"]
+        own = {p: f for p, f in products.items() if f["pharmacy_preference"] > 0}
+        if not own:
+            selected = self.select_product(pharmacy_id, generic_id)
+            if selected is not None:
+                selected["usual_product_id"] = self._usual_unavailable(pharmacy_id, generic_id)
+            return selected
+        product_id, features = max(own.items(), key=lambda item: (
+            item[1]["recent_preference"], item[1]["pharmacy_preference"],
+            item[1]["final_score"], str(item[0])))
+        return {
+            "selected_product_id": product_id,
+            "product_score": features["final_score"],
+            "product_scores": features,
+            "graph": graph,
+            "usual_product_id": None,
+        }
+
+    # Return the product the pharmacy usually buys in a generic, ignoring stock.
+    def _usual_unavailable(self, pharmacy_id, generic_id):
+        own = [p for p in self.generic_to_products.get(generic_id, [])
+               if self.pharmacy_counts.get((pharmacy_id, p), 0) > 0]
+        if not own:
+            return None
+        return max(own, key=lambda p: (self.recent_counts.get((pharmacy_id, p), 0),
+                                       self.pharmacy_counts[(pharmacy_id, p)], str(p)))

@@ -10,9 +10,12 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from db_export import (
+    category_codes,
     clean_text,
     format_date,
     format_qty,
+    is_category_name,
+    load_overrides,
     read_env,
     real_generic_mapping,
     serving_warehouses,
@@ -30,6 +33,45 @@ class DbExportTests(unittest.TestCase):
         })
         self.assertEqual(real_generic_mapping(products, frozenset({"2101"})), {
             1: "GEN-571", 2: "GEN-571", 3: "P-3", 4: "P-4", 5: "P-5", 6: "GEN-8256"})
+
+    # Codes whose products mostly carry a category name are categories too; a real
+    # generic with one mislabeled product stays a group, a code at exactly half is a
+    # category, and placeholder names such as "1" are not counted.
+    def test_category_codes(self):
+        products = pd.DataFrame({
+            "ProductMain_ID": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            "generic_code": ["80017", "80017", "80017", "1913", "1913", "1913", "80022", "80022",
+                             None, "80025", "80025", "80025"],
+            "generic_name": ["FOOD SUPPLEMENTS", "_food suplemant", "OMEGA 3",
+                             "CELECOXIB 100MG CAP", "Food suplemant", "CELEXIB 100MG CAP",
+                             "'FOODSUPPLEMENT", "Folic Acid", "HERBAL MEDICINES",
+                             "FOOD SUPPLEMENT", "1", "1"],
+        })
+        self.assertEqual(category_codes(products), {"80017", "80022", "80025"})
+        self.assertEqual(real_generic_mapping(products, frozenset()), {
+            1: "P-1", 2: "P-2", 3: "P-3", 4: "GEN-1913", 5: "GEN-1913", 6: "GEN-1913",
+            7: "P-7", 8: "P-8", 9: "P-9", 10: "P-10", 11: "P-11", 12: "P-12"})
+        self.assertTrue(is_category_name(" Medical Devices "))
+        self.assertFalse(is_category_name("ADULT COLD PREPARATION TAB"))
+        self.assertFalse(is_category_name(None))
+
+    # Checked corrections move a product to another group or give it its own,
+    # whatever its code says; a malformed group is refused.
+    def test_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "generic_overrides.csv"
+            path.write_text("ProductMain_ID,new_group,name,reason,checked_by\n"
+                            "2,GEN-10,b,wrong dose,\n3,own,c,unrelated,\n", encoding="utf-8")
+            overrides = load_overrides(path)
+            self.assertEqual(overrides, {2: "GEN-10", 3: "own"})
+            products = pd.DataFrame({"ProductMain_ID": [1, 2, 3, 4],
+                                     "generic_code": ["5", "5", "5", None]})
+            self.assertEqual(real_generic_mapping(products, frozenset(), overrides),
+                             {1: "GEN-5", 2: "GEN-10", 3: "P-3", 4: "P-4"})
+            self.assertEqual(load_overrides(Path(tmp) / "missing.csv"), {})
+            path.write_text("ProductMain_ID,new_group\n2,10\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_overrides(path)
 
     # The warehouse with most recent orders wins; older orders and ties are handled.
     def test_serving_warehouses(self):

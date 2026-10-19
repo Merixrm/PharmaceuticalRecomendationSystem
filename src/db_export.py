@@ -16,11 +16,15 @@ import pandas as pd
 
 from config import (
     CATCH_ALL_GENERIC_CODES,
+    CATCH_ALL_GENERIC_NAME,
+    CATCH_ALL_MIN_SHARE,
     CUSTOMER_COMPANY_TYPE,
     CUSTOMERS_CSV,
     DATA_DIR,
     EXPORT_START_DATE,
     GENERIC_MAPPING_PATH,
+    GENERIC_OVERRIDES_CSV,
+    GENERIC_REVIEW_CSV,
     ORDERS_CSV,
     PHARMACIES_CSV,
     PRODUCTS_CSV,
@@ -184,16 +188,60 @@ def format_date(value):
 # Derived data
 # ----------------------------------------------------------------------
 
+# Tell whether a GenericName is a broad category such as "FOOD SUPPLEMENTS".
+def is_category_name(name):
+    letters = " ".join(re.sub(r"[^A-Z]", " ", str(name).upper()).split())
+    return bool(letters) and re.fullmatch(CATCH_ALL_GENERIC_NAME, letters) is not None
+
+
+# Return the codes that are categories by name: at least min_share of their
+# products with a GenericName carry a category name. Placeholder names without
+# letters, such as "1", do not count as names.
+def category_codes(products, min_share=CATCH_ALL_MIN_SHARE):
+    if "generic_name" not in products:
+        return set()
+    named = pd.DataFrame({"code": products["generic_code"].map(clean_text),
+                          "name": products["generic_name"].map(clean_text)}).dropna()
+    named = named[named["name"].str.contains(r"[^\W\d_]", regex=True)]
+    if named.empty:
+        return set()
+    share = named["name"].map(is_category_name).groupby(named["code"]).mean()
+    return set(share[share >= min_share].index)
+
+
+# Read the hand-checked corrections: product ID -> "own" (a group of its own)
+# or the "GEN-<code>" group it belongs to. A missing file corrects nothing.
+def load_overrides(path=GENERIC_OVERRIDES_CSV):
+    path = Path(path) if path is not None else None
+    if path is None or not path.exists():
+        return {}
+    rows = pd.read_csv(path, usecols=["ProductMain_ID", "new_group"], dtype=str)
+    overrides = {}
+    for product_id, group in zip(rows["ProductMain_ID"], rows["new_group"]):
+        group = clean_text(group)
+        if group != "own" and not (group or "").startswith("GEN-"):
+            raise ValueError(f"{path}: new_group of product {product_id} must be "
+                             f"'own' or 'GEN-<code>', not {group!r}.")
+        overrides[int(product_id)] = group
+    return overrides
+
+
 # Map each product to "GEN-<GenericCode>", or to a group of its own when it has
-# no code, the placeholder code "0", or a catch-all category code.
-def real_generic_mapping(products, catch_all=CATCH_ALL_GENERIC_CODES):
+# no code, the placeholder code "0", or a catch-all category code (listed in
+# catch_all or found by category_codes); hand-checked overrides win.
+def real_generic_mapping(products, catch_all=CATCH_ALL_GENERIC_CODES, overrides=None):
+    catch_all = set(catch_all) | category_codes(products)
+    overrides = overrides or {}
     mapping = {}
     for product_id, code in zip(products["ProductMain_ID"], products["generic_code"]):
-        code = clean_text(code)
-        if code is None or code == "0" or code in catch_all:
-            mapping[int(product_id)] = own_group(product_id)
+        product_id, code = int(product_id), clean_text(code)
+        if product_id in overrides:
+            group = overrides[product_id]
+            mapping[product_id] = own_group(product_id) if group == "own" else group
+        elif code is None or code == "0" or code in catch_all:
+            mapping[product_id] = own_group(product_id)
         else:
-            mapping[int(product_id)] = f"GEN-{code}"
+            mapping[product_id] = f"GEN-{code}"
     return mapping
 
 
@@ -249,6 +297,40 @@ def write_csv(frame, path):
     _replace(path, lambda temporary: frame.to_csv(temporary, index=False, encoding="utf-8"))
 
 
+# Group the products into generics, then write the catalog and the mapping.
+def write_products(products, products_path, mapping_path, overrides_path=GENERIC_OVERRIDES_CSV):
+    mapping = real_generic_mapping(products, overrides=load_overrides(overrides_path))
+    products["generic_id"] = products["ProductMain_ID"].map(mapping)
+    mapping = dict(zip(products["ProductMain_ID"].astype(int), products["generic_id"]))
+    _replace(mapping_path, lambda temporary: temporary.write_text(
+        json.dumps({str(k): v for k, v in sorted(mapping.items())}, indent=2) + "\n", encoding="utf-8"))
+    write_csv(products, products_path)
+
+
+# Regroup an exported catalog with the current grouping rules, without the
+# database, and return the number of products.
+def regroup(products_path=PRODUCTS_CSV, mapping_path=GENERIC_MAPPING_PATH):
+    products = pd.read_csv(products_path, dtype={"generic_code": str}, low_memory=False)
+    for column in ("price_toman", "consumer_price_toman"):
+        products[column] = products[column].astype("Int64")
+    write_products(products, products_path, mapping_path)
+    return len(products)
+
+
+# Write the list of products that look misgrouped (see src/name_check.py),
+# leaving out products already in the overrides; return the number of rows.
+def write_review(products_path=PRODUCTS_CSV, sales_path=SALES_CSV, review_path=GENERIC_REVIEW_CSV,
+                 overrides_path=GENERIC_OVERRIDES_CSV):
+    from name_check import review_groups
+
+    products = pd.read_csv(products_path, dtype={"generic_code": str}, low_memory=False)
+    sales = pd.read_csv(sales_path, header=None, usecols=[2], names=["ProductMain_ID"])
+    counts = sales["ProductMain_ID"].value_counts().to_dict()
+    review = review_groups(products, counts, skip=set(load_overrides(overrides_path)))
+    write_csv(review, review_path)
+    return len(review)
+
+
 # Export every file and return the number of rows written per file.
 def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
                company_type=CUSTOMER_COMPANY_TYPE, log=print):
@@ -264,13 +346,9 @@ def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
     products = read_frame(conn, PRODUCTS_SQL)
     for column in ("name", "generic_code", "generic_name", "category", "producer"):
         products[column] = products[column].map(clean_text)
-    products["generic_id"] = products["ProductMain_ID"].map(real_generic_mapping(products))
     products["price_toman"] = products.pop("price_rial").map(to_toman).astype("Int64")
     products["consumer_price_toman"] = products.pop("consumer_price_rial").map(to_toman).astype("Int64")
-    mapping = dict(zip(products["ProductMain_ID"].astype(int), products["generic_id"]))
-    _replace(paths["mapping"], lambda temporary: temporary.write_text(
-        json.dumps({str(k): v for k, v in sorted(mapping.items())}, indent=2) + "\n", encoding="utf-8"))
-    write_csv(products, paths["products"])
+    write_products(products, paths["products"], paths["mapping"])
     counts["products"] = len(products)
 
     log("Customers ...")
@@ -322,7 +400,23 @@ if __name__ == "__main__":
                         help="First invoice date to export (YYYY-MM-DD).")
     parser.add_argument("--output-dir", default=str(DATA_DIR),
                         help="Folder to write the files to.")
+    parser.add_argument("--regroup", action="store_true",
+                        help="Only regroup the exported Products.csv into generics "
+                             "(no database needed).")
+    parser.add_argument("--review", action="store_true",
+                        help="Only list the products that look misgrouped in "
+                             "generic_review.csv for a pharmacist (no database needed).")
     args = parser.parse_args()
+    output_dir = Path(args.output_dir)
+    if args.regroup:
+        count = regroup(output_dir / PRODUCTS_CSV.name, output_dir / GENERIC_MAPPING_PATH.name)
+        print(f"Regrouped {count:,} products.")
+    if args.review:
+        count = write_review(output_dir / PRODUCTS_CSV.name, output_dir / SALES_CSV.name,
+                             output_dir / GENERIC_REVIEW_CSV.name)
+        print(f"Listed {count:,} products to check in {output_dir / GENERIC_REVIEW_CSV.name}.")
+    if args.regroup or args.review:
+        raise SystemExit
     began = time.time()
     with connect() as connection:
         result = export_all(connection, args.output_dir, args.start)
