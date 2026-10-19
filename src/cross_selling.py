@@ -4,20 +4,29 @@ from collections import defaultdict
 
 import numpy as np
 
-from config import NEIGHBOR_WEIGHT, RULE_WEIGHT, SELF_WEIGHT
+from config import NEIGHBOR_WEIGHT, PURCHASE_RULE_WEIGHT, RULE_WEIGHT, SELF_WEIGHT
+from temporal import ReorderRecommender, resolve_request_date
 
 DEFAULT_WEIGHTS = {"rule": RULE_WEIGHT, "self": SELF_WEIGHT, "neighbor": NEIGHBOR_WEIGHT}
-from temporal import ReorderRecommender, resolve_request_date
+# With a purchase model, "self" is the pharmacy's purchase probability. The
+# tiny neighbor weight only breaks ties and lets explanations name it.
+PURCHASE_WEIGHTS = {"rule": PURCHASE_RULE_WEIGHT, "self": 1.0, "neighbor": 0.001}
 
 
 # Rank regular suggestions and prepend independent due reorder reminders.
 class CrossSellingRecommender:
 
-    # Attach the shared recommendation context and the regular blend weights.
+    # Attach the shared recommendation context and the regular blend weights
+    # (PURCHASE_WEIGHTS when the context has a purchase model).
     def __init__(self, ctx, weights=None):
         self.ctx = ctx
         self.reorder = ReorderRecommender(ctx)
-        self.weights = dict(DEFAULT_WEIGHTS if weights is None else weights)
+        default = PURCHASE_WEIGHTS if self._scores() is not None else DEFAULT_WEIGHTS
+        self.weights = dict(default if weights is None else weights)
+
+    # Return the purchase model's predictions, or None to use the history blend.
+    def _scores(self):
+        return getattr(self.ctx, "purchase_scores", None)
 
     # Normalize numeric product IDs and map them to unique generic IDs.
     def _to_generic_basket(self, basket):
@@ -108,7 +117,29 @@ class CrossSellingRecommender:
         return sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:max(0, top_n)]
 
     # Score every regular candidate generic by source, excluding the given generics.
+    # With a purchase model: rule score, purchase probability ("self", with the
+    # model's product) and neighbor share, then popular products ("fill").
     def regular_candidates(self, pharmacy_id, basket, excluded=()):
+        scores = self._scores()
+        if scores is not None:
+            association = self._association_candidates(basket)
+            skip = set(basket) | set(excluded)
+            candidates = {}
+            for item in scores.generics(pharmacy_id, skip):
+                candidates[item["generic_id"]] = {"rule": 0.0, "self": item["probability"],
+                                                  "product_id": item["product_id"]}
+            for generic_id, rule in association.items():
+                if generic_id not in skip:
+                    candidates.setdefault(generic_id, {"self": 0.0, "product_id": None})["rule"] = rule
+            for rank, item in enumerate(scores.popular_fill(skip | set(candidates))):
+                if rank >= 50:
+                    break
+                candidates[item["generic_id"]] = {"rule": 0.0, "self": 0.0,
+                                                  "product_id": item["product_id"],
+                                                  "fill": 50 - rank}
+            for generic_id, components in candidates.items():
+                components["neighbor"] = self._neighbor_score(pharmacy_id, generic_id)
+            return candidates
         association = self._association_candidates(basket)
         own, nearby = self._history_candidates(pharmacy_id, basket)
         return {
@@ -120,10 +151,14 @@ class CrossSellingRecommender:
             for generic_id in (set(association) | own | nearby) - set(excluded)
         }
 
-    # Blend candidate source scores with the current weights and select products.
+    # Blend candidate source scores with the current weights and select products;
+    # popular fill candidates come after all others, most popular first.
     def rank_regular(self, pharmacy_id, candidates, top_n=10):
         ranked = []
         for generic_id, components in candidates.items():
+            product_id = components.get("product_id")
+            fill = components.get("fill", 0)
+            components = {name: components[name] for name in self.weights if name in components}
             generic_score = sum(self.weights[name] * value for name, value in components.items())
             sources = []
             if components["self"] > 0:
@@ -140,15 +175,23 @@ class CrossSellingRecommender:
                     "recommendation_type": "regular",
                     "is_mandatory": False,
                     "generic_scores": dict(components),
+                    "_product_id": product_id,
+                    "_fill": fill,
                 }
             )
 
-        ranked.sort(key=lambda item: (-item["generic_score"], item["generic_id"]))
+        ranked.sort(key=lambda item: (item["_fill"] > 0, -item["generic_score"], -item["_fill"],
+                                      str(item["generic_id"])))
+        ranker = self.ctx.product_graph_ranker
         resolved = []
         for row in ranked:
             if len(resolved) >= max(0, top_n):
                 break
-            product = self.ctx.product_graph_ranker.select_product(pharmacy_id, row["generic_id"])
+            product_id = row.pop("_product_id")
+            row.pop("_fill")
+            product = (ranker.select_given(pharmacy_id, row["generic_id"], product_id)
+                       if product_id is not None
+                       else ranker.select_product(pharmacy_id, row["generic_id"]))
             if product is not None:
                 resolved.append({**row, **product})
         return resolved

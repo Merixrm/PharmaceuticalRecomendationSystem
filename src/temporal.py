@@ -11,6 +11,8 @@ from config import (
     MAX_REORDER_REMINDERS,
     MIN_REORDER_PATTERN_SAMPLES,
     MIN_REORDER_REGULARITY,
+    PURCHASE_HORIZON_DAYS,
+    REORDER_MIN_PROBABILITY,
 )
 from data_preparation import clean_sales, load_sales
 
@@ -150,9 +152,11 @@ class ReorderRecommender:
     def __init__(self, ctx):
         self.ctx = ctx
 
-    # Return the items that are due and not overdue by more than
-    # MAX_REORDER_OVERDUE_CYCLES intervals, most due right now first, at most
-    # MAX_REORDER_REMINDERS of them.
+    # Return at most MAX_REORDER_REMINDERS reminders. With a purchase model
+    # (ctx.purchase_scores) they are the pharmacy's own generics it will most
+    # likely buy within PURCHASE_HORIZON_DAYS, at least REORDER_MIN_PROBABILITY,
+    # most likely first. Without one, the items that are due and not overdue
+    # by more than MAX_REORDER_OVERDUE_CYCLES intervals, most due first.
     def recommend(self, pharmacy_id, as_of_date=None, excluded_generics=(), *, live=None):
         date = resolve_request_date(self.ctx.reference_date, as_of_date)
         use_live = as_of_date is None if live is None else live
@@ -160,6 +164,10 @@ class ReorderRecommender:
         reorder_stats = (history.statistics(date) if use_live and history is not None
                          else self.ctx.reorder_stats)
         excluded = set(excluded_generics)
+        scores = getattr(self.ctx, "purchase_scores", None)
+        if scores is not None:
+            return self._predicted(pharmacy_id, date, excluded, scores,
+                                   reorder_stats if use_live else {})
         rows = []
         for (pharmacy, generic), stats in reorder_stats.items():
             if pharmacy != pharmacy_id or generic in excluded:
@@ -171,7 +179,7 @@ class ReorderRecommender:
             expiry_date = due_date + pd.Timedelta(days=interval * MAX_REORDER_OVERDUE_CYCLES)
             if not due_date <= date <= expiry_date:
                 continue
-            product = self.ctx.product_graph_ranker.select_product(pharmacy_id, generic)
+            product = self.ctx.product_graph_ranker.select_usual_product(pharmacy_id, generic)
             if product is None:
                 # Every product of the generic is inactive or deleted.
                 continue
@@ -187,3 +195,40 @@ class ReorderRecommender:
                          "is_mandatory": True})
         rows.sort(key=lambda row: (-row["reorder_score"], row["due_date"], row["generic_id"]))
         return rows[:MAX_REORDER_REMINDERS]
+
+    # Reminders from the purchase model's predictions. live_stats (the live
+    # reorder statistics, empty for historical calls) drops a generic the
+    # pharmacy bought again after the prediction date and that is not due
+    # again yet, so a new purchase clears its reminder without retraining.
+    def _predicted(self, pharmacy_id, date, excluded, scores, live_stats):
+        rows = []
+        for item in scores.generics(pharmacy_id, excluded, own_only=True,
+                                    min_probability=REORDER_MIN_PROBABILITY):
+            generic = item["generic_id"]
+            interval = item["median_gap"] if item["median_gap"] == item["median_gap"] else None
+            last = (scores.as_of - pd.Timedelta(days=item["days_since_last"])
+                    if item["days_since_last"] == item["days_since_last"] else None)
+            stats = live_stats.get((pharmacy_id, generic))
+            if stats is not None and stats["last_purchase_date"] > scores.as_of:
+                last = stats["last_purchase_date"]
+                interval = stats["expected_reorder_interval"] or interval
+                if (date - last).days < (interval or PURCHASE_HORIZON_DAYS):
+                    continue
+            product = self.ctx.product_graph_ranker.select_usual_product(pharmacy_id, generic)
+            if product is None:
+                # Every product of the generic is inactive or deleted.
+                continue
+            due_date = last + pd.Timedelta(days=interval) if last is not None and interval else None
+            regularity = stats["regularity_score"] if stats is not None else None
+            probability = item["probability"]
+            rows.append({"generic_id": generic, "generic_score": probability, **product,
+                         "recommendation_type": "reorder", "source": ["reorder"],
+                         "generic_scores": {"reorder": probability},
+                         "reorder_score": probability, "due_date": due_date,
+                         "last_purchase_date": last, "expected_reorder_interval": interval,
+                         "regularity_score": regularity,
+                         "overdue_days": max(0, (date - due_date).days) if due_date is not None else 0,
+                         "is_mandatory": True})
+            if len(rows) >= MAX_REORDER_REMINDERS:
+                break
+        return rows

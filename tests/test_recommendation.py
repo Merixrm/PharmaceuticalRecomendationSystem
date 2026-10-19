@@ -223,6 +223,31 @@ class RecommendationTests(unittest.TestCase):
             10, [], as_of_date=ctx.reference_date))
         self.assertTrue(recommender.cross_selling_recommend_products(10, [], as_of_date="2025-02-01"))
 
+    # A reminder offers the brand the pharmacy buys, even when another brand is
+    # more popular; a substitute is chosen only when its own brands can't be offered.
+    def test_reorder_keeps_the_pharmacys_usual_product(self):
+        data = pd.DataFrame([
+            (1, 10, 1, 1, '2025-01-01'), (2, 10, 1, 1, '2025-01-08'),
+            (3, 10, 1, 1, '2025-01-15'), (4, 10, 1, 1, '2025-01-22'),
+        ] + [(10 + i, 20 + i, 2, 1, '2025-01-05') for i in range(20)],
+            columns=['SalesOrders_ID', 'MainAccount_ID', 'ProductMain_ID', 'Qty', 'CreateDate'])
+        data.CreateDate = pd.to_datetime(data.CreateDate)
+        data['Generic_ID'] = 'G'
+        mapping, reverse = {1: 'G', 2: 'G'}, {'G': [1, 2]}
+        neighbors = {10: list(range(20, 40))}
+        ranker = ProductGraphRanker(data, reverse, neighbors, data.CreateDate.max())
+        ctx = build_context(data, data, neighbors, pd.DataFrame(), [], {},
+                            build_reorder_stats(data, 'Generic_ID', min_samples=2),
+                            data.CreateDate.max(), mapping, reverse, ranker)
+        self.assertEqual(ranker.select_product(10, 'G')['selected_product_id'], 2)
+        reminders = CrossSellingRecommender(ctx).reorder.recommend(10, '2025-01-29', live=False)
+        self.assertEqual([r['selected_product_id'] for r in reminders], [1])
+        self.assertIsNone(reminders[0]['usual_product_id'])
+        ranker.is_available = lambda pharmacy, product: product != 1
+        substitute = ranker.select_usual_product(10, 'G')
+        self.assertEqual((substitute['selected_product_id'], substitute['usual_product_id']), (2, 1))
+        self.assertIsNone(ranker.select_usual_product(25, 'G')['usual_product_id'])
+
     # Verify reorder peaks then decays and drops from candidates.
     def test_reorder_peaks_then_decays_and_drops_from_candidates(self):
         start = pd.Timestamp("2025-01-01")
@@ -243,6 +268,47 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(metrics['recall_at_k'],1)
         self.assertEqual(ranking_metrics([], {1},3)['ndcg_at_k'],0)
         self.assertEqual(ranking_metrics([1,1], {1},2)['precision_at_k'],.5)
+
+    # Baselines rank by training invoices, skip the basket, and the pharmacy
+    # baseline falls back to overall popularity; the evaluation compares on the same cases.
+    def test_baselines_and_comparison(self):
+        from evaluation import Baselines, mean_ci
+        ctx, recommender, homepage = fixture()
+        baselines = Baselines(ctx)
+        self.assertEqual(baselines.popular, [2, 1, 3])
+        self.assertEqual(baselines.recommend("global_popular", 20, [2], 2), [1, 3])
+        self.assertEqual(baselines.recommend("pharmacy_top", 20, [2], 2), [3, 1])
+        mean, ci = mean_ci([0, 1, 1, 0])
+        self.assertAlmostEqual(mean, .5)
+        self.assertAlmostEqual(ci, 1.96 * (1 / 3) ** .5 / 2)
+        test = pd.DataFrame([(30, 10, 1, '2025-02-01'), (30, 10, 3, '2025-02-01'),
+                             (31, 20, 2, '2025-02-02')],
+                            columns=['SalesOrders_ID', 'MainAccount_ID', 'ProductMain_ID', 'CreateDate'])
+        test.CreateDate = pd.to_datetime(test.CreateDate)
+        result = evaluate_holdout({'test_data': test, 'product_to_generic': ctx.product_to_generic,
+                                   'recommender': recommender, 'homepage': homepage}, top_n=2)
+        self.assertEqual(result['baselines'].shape[0], 4)
+        self.assertEqual(result['comparison'].shape[0], 4)
+        self.assertIn('ndcg_at_k_ci', result['summary'].columns)
+        home = result['baselines'].set_index(['task', 'method'])
+        self.assertEqual(home.loc[('homepage', 'pharmacy_top'), 'evaluated_cases'], 2)
+
+    # A reminder counts when its generic is bought within the window; the
+    # baseline gives the same number of the pharmacy's most-bought generics.
+    def test_evaluate_reorders(self):
+        from evaluation import evaluate_reorders
+        ctx, recommender, _ = fixture()
+        ctx.reference_date = pd.Timestamp('2025-01-08')
+        test = pd.DataFrame([(40, 10, 2, '2025-01-20'), (41, 20, 3, '2025-03-30')],
+                            columns=['SalesOrders_ID', 'MainAccount_ID', 'ProductMain_ID', 'CreateDate'])
+        test.CreateDate = pd.to_datetime(test.CreateDate)
+        result = evaluate_reorders({'test_data': test, 'product_to_generic': ctx.product_to_generic,
+                                    'recommender': recommender}).set_index('method')
+        self.assertEqual(result.loc['model', 'reminders'], 1)
+        self.assertEqual(result.loc['model', 'pharmacies'], 1)
+        self.assertEqual(result.loc['model', 'bought_within_window'], 1.0)
+        self.assertEqual(result.loc['pharmacy_top', 'bought_within_window'], 1.0)
+        self.assertTrue(result.loc['model', 'window_complete'])
 
     # Verify holdout counts unknown targets and keeps singleton homepage.
     def test_holdout_counts_unknown_targets_and_keeps_singleton_homepage(self):

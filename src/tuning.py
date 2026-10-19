@@ -71,7 +71,11 @@ def predict(case, top_n, regular_generics=None):
         regular_generics = [row["generic_id"] for row in
                             engine.rank_regular(case["pharmacy"], case["candidates"], top_n)]
     products = []
-    for generic in case["reorder_generics"] + regular_generics:
+    for generic in case["reorder_generics"]:
+        product = ranker.select_usual_product(case["pharmacy"], generic)
+        if product is not None:
+            products.append(product["selected_product_id"])
+    for generic in regular_generics:
         product = ranker.select_product(case["pharmacy"], generic)
         if product is not None:
             products.append(product["selected_product_id"])

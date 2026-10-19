@@ -420,6 +420,10 @@ class RecommendationService:
                 "intervalDays": _number(row["expected_reorder_interval"]),
                 "overdueDays": int(row["overdue_days"]),
                 "regularity": _round(row["regularity_score"]),
+                # The pharmacy's usual product when it can't be offered and
+                # the reminder shows a substitute; otherwise None.
+                "usualProduct": (self.product_view(row["usual_product_id"], pharmacy_id)
+                                 if row.get("usual_product_id") is not None else None),
             })
             return view
 
