@@ -1,6 +1,6 @@
 """Load the generic group of each product and select products within each group."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -86,7 +86,7 @@ class ProductGraphRanker:
         maximum = max(values.values(), default=0)
         return {key: value / maximum for key, value in values.items()} if maximum else {}
 
-    # Count distinct product purchases and recent and neighboring purchase preferences.
+    # Count distinct product purchases overall, per pharmacy and recently per pharmacy.
     def _build_statistics(self, train_data):
         train_data = train_data.drop_duplicates(["SalesOrders_ID", "MainAccount_ID", "ProductMain_ID"])
         self.global_counts = train_data["ProductMain_ID"].value_counts().to_dict()
@@ -102,12 +102,6 @@ class ProductGraphRanker:
             .size()
             .to_dict()
         )
-        histories = train_data.groupby("MainAccount_ID")["ProductMain_ID"].agg(set).to_dict()
-        self.neighbor_counts = {}
-        for pharmacy_id, neighbors in self.neighbor_dict.items():
-            self.neighbor_counts[pharmacy_id] = dict(Counter(
-                product for neighbor in neighbors for product in histories.get(neighbor, ())
-            ))
 
     # Build a generic-product graph containing normalized features and weighted scores.
     def build_graph(self, pharmacy_id, generic_id):
@@ -121,7 +115,12 @@ class ProductGraphRanker:
             p: self.recent_counts.get((pharmacy_id, p), 0) for p in products
         }
         local_counts = {
-            p: self.neighbor_counts.get(pharmacy_id, {}).get(p, 0) for p in products
+            # Nearby pharmacies that bought the product, counted per request
+            # for the few products of one generic (a table for every pharmacy
+            # and product took gigabytes of memory).
+            p: sum((neighbor, p) in self.pharmacy_counts
+                   for neighbor in self.neighbor_dict.get(pharmacy_id, ()))
+            for p in products
         }
         global_counts = {p: self.global_counts.get(p, 0) for p in products}
 

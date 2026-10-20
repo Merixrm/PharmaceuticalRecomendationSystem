@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from db_export import (
     category_codes,
     clean_text,
+    export_sales,
+    incremental_start,
     format_date,
     format_qty,
     is_category_name,
@@ -93,6 +95,38 @@ class DbExportTests(unittest.TestCase):
         self.assertEqual(format_qty(12.0), "12")
         self.assertEqual(format_qty(2.5), "2.5")
         self.assertEqual(format_date(pd.Timestamp("2025-03-29 10:33:03.14")), "2025-03-29 10:33:03.140")
+
+    # An incremental run keeps the lines before the overlap window and reads the
+    # rest again, so a line deleted in the database inside the window disappears.
+    def test_incremental_sales_export(self):
+        class Cursor:
+            def execute(self, sql, params):
+                self.params = params
+                Connection.params = params
+            def __iter__(self):
+                return iter([(3, 10, 7, 2.0, pd.Timestamp("2025-03-20 09:00")),
+                             (4, 10, 8, 1.0, pd.Timestamp("2025-03-28 10:00"))])
+
+        class Connection:
+            params = None
+            def cursor(self):
+                return Cursor()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SalesResult.csv"
+            self.assertIsNone(incremental_start(path))
+            path.write_text("1,10,5,1,2025-02-01 08:00:00.000\n"
+                            "2,10,6,1,2025-03-20 08:00:00.000\n"
+                            "9,10,6,1,2025-03-25 08:00:00.000\n", encoding="utf-8")
+            since = incremental_start(path, overlap_days=10)
+            self.assertEqual(since, "2025-03-15")
+            count = export_sales(Connection(), path, "2025-01-01", 5, keep_before=since)
+            self.assertEqual(Connection.params["start"], "2025-03-15")
+            self.assertEqual(count, 3)
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), [
+                "1,10,5,1,2025-02-01 08:00:00.000",
+                "3,10,7,2,2025-03-20 09:00:00.000",
+                "4,10,8,1,2025-03-28 10:00:00.000"])
 
     # .env parsing skips comments and keeps values with "=" in them.
     def test_read_env(self):

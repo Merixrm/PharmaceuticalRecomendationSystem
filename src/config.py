@@ -66,6 +66,10 @@ RULE_MIN_LIFT = 1.2
 # RIAL_PER_TOMAN: the database stores Rial, the website shows Toman.
 # ----------------------------------------------------------------------
 EXPORT_START_DATE = "2025-01-01"
+# EXPORT_OVERLAP_DAYS: an incremental export (--incremental) reads the sales
+#   and orders of this many days before the newest exported sale again, so
+#   late edits and deletions in that window are picked up.
+EXPORT_OVERLAP_DAYS = 30
 CUSTOMER_COMPANY_TYPE = 5
 CATCH_ALL_GENERIC_CODES = frozenset({"2100", "2101", "8000"})
 CATCH_ALL_GENERIC_NAME = r"FOOD ?SUPP?L[EA]M[EA]NTS?|HERBAL ?MEDICINES?|MEDICAL ?DEVICES?|COSMETICS?"
@@ -139,10 +143,17 @@ PURCHASE_NEGATIVE_SAMPLE = 0.25
 #   pharmacy's own generics when the model gives at least this probability
 #   that it is bought within PURCHASE_HORIZON_DAYS.
 # PURCHASE_RULE_WEIGHT: cross-selling ranks generics by purchase probability
-#   plus this weight times the association-rule score, so a matching rule
-#   comes first and the pharmacy's likely purchases fill the rest.
+#   plus this weight times the basket's co-occurrence score, so what is
+#   bought with the basket comes first and the pharmacy's likely purchases
+#   break ties and fill the rest (weights from 3 up gave the same results).
 REORDER_MIN_PROBABILITY = 0.25
-PURCHASE_RULE_WEIGHT = 3.0
+PURCHASE_RULE_WEIGHT = 10.0
+# COOCCURRENCE_SMOOTHING, COOCCURRENCE_MIN_PAIRS: with the purchase model,
+#   cross-selling's basket score is the co-occurrence share of
+#   src/cooccurrence.py instead of the FP-Growth rules; pairs bought together
+#   in fewer than COOCCURRENCE_MIN_PAIRS training invoices are ignored.
+COOCCURRENCE_SMOOTHING = 20
+COOCCURRENCE_MIN_PAIRS = 3
 
 # ----------------------------------------------------------------------
 # Regular cross-selling weights (sum to 1; reorder is displayed separately)
