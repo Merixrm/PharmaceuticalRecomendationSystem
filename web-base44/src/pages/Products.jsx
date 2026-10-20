@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Search, SlidersHorizontal, X } from "lucide-react";
+import { Search, SlidersHorizontal } from "lucide-react";
 import ProductCard from "@/components/ProductCard";
 import { products, categories, toFa } from "@/data/demoData";
 import { cn } from "@/lib/utils";

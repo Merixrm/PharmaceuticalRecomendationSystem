@@ -119,6 +119,13 @@ MIN_REORDER_PATTERN_SAMPLES = 3
 MIN_REORDER_REGULARITY = 0.0
 MAX_REORDER_OVERDUE_CYCLES = 1
 MAX_REORDER_REMINDERS = 10
+# REORDER_PAGE_REMINDERS: reminders on the website's reorder page (two pages
+#   of 9); the homepage and basket lists show the first MAX_REORDER_REMINDERS.
+REORDER_PAGE_REMINDERS = 18
+# SUGGESTION_DIVERSITY_DECAY: on the suggestions page each further item of a
+#   category already listed counts this many times less, so that one
+#   category (often supplements) does not fill the list; 1 keeps the model's order.
+SUGGESTION_DIVERSITY_DECAY = 0.9
 
 # ----------------------------------------------------------------------
 # Purchase model (src/purchase_model.py)
@@ -176,9 +183,19 @@ POPULARITY_HOME_WEIGHT = 0.40
 # ----------------------------------------------------------------------
 # Web API
 # TREND_MIN_NEIGHBORS: nearby-trend shares are hidden for pharmacies with
-#   fewer neighbors, so a percentage never reveals one competitor's purchases.
+#   fewer active neighbors, so a percentage never reveals one competitor's purchases.
 # ----------------------------------------------------------------------
 TREND_MIN_NEIGHBORS = 3
+# TREND_WINDOW_DAYS: nearby trends count the purchases of this many days
+#   before the last sale, among the neighbors that bought anything in them.
+TREND_WINDOW_DAYS = 90
+# TREND_RISING_*: "rising in your area" lists up to TREND_RISING_ITEMS generics
+#   whose share of the area's orders grew by at least TREND_RISING_MIN_GROWTH
+#   percent against the window before, bought by at least
+#   TREND_RISING_MIN_SHARE of the active neighbors (and TREND_MIN_NEIGHBORS).
+TREND_RISING_ITEMS = 6
+TREND_RISING_MIN_GROWTH = 30
+TREND_RISING_MIN_SHARE = 0.2
 
 # ----------------------------------------------------------------------
 # Shared demo parameters

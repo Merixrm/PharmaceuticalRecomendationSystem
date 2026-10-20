@@ -3,6 +3,7 @@
 import contextlib
 import io
 import math
+import re
 import time
 from pathlib import Path
 
@@ -14,15 +15,26 @@ from config import (
     PHARMACIES_CSV,
     PRODUCTS_CSV,
     STOCK_CSV,
+    REORDER_PAGE_REMINDERS,
+    SUGGESTION_DIVERSITY_DECAY,
     TREND_MIN_NEIGHBORS,
+    TREND_RISING_ITEMS,
+    TREND_RISING_MIN_GROWTH,
+    TREND_RISING_MIN_SHARE,
+    TREND_WINDOW_DAYS,
 )
+from homepage import diversify
 from pipeline import build_pipeline
 from temporal import resolve_request_date
 
 
-# Reason keys understood by the front-end, per engine score component.
-SOURCE_REASONS = {"self": "frequentBuy", "neighbor": "nearbyPopular",
-                  "global": "popular", "rule": "cartTogether"}
+# Thresholds for showing a reason (see RecommendationService._reasons): the
+# basket's co-occurrence share, the pharmacy's own invoices with the generic,
+# and the share of nearby pharmacies that bought it.
+REASON_MIN_BASKET_SCORE = 0.05
+REASON_MIN_OWN_PURCHASES = 3
+REASON_MIN_NEIGHBOR_SHARE = 0.3
+MAX_REASONS = 2
 
 # Cross-selling page sections, chosen by the strongest weighted component.
 CROSS_SELL_SECTIONS = {"rule": "association", "self": "history", "neighbor": "nearby"}
@@ -89,6 +101,30 @@ def _read(path, columns):
 # ======================================================================
 
 # Read the exported product catalog: product ID -> display fields.
+# Category of a product without a therapeutic category, from a broad generic
+# name such as "FOOD SUPPLEMENTS" (matched on its letters, misspellings included).
+CATEGORY_BY_GENERIC_NAME = [
+    (re.compile(r"FOOD ?SUPP?L"), "مکمل غذایی"),
+    (re.compile(r"HERBAL"), "گياهي"),          # spelled as in the database's own category
+    (re.compile(r"MEDICAL ?DEVICE"), "تجهیزات پزشکی"),
+    (re.compile(r"COSMETIC"), "آرایشی و بهداشتی"),
+]
+OTHER_CATEGORY = "سایر"
+
+
+# Return a product's catalog category: its therapeutic category, else the
+# broad category of its generic name, else OTHER_CATEGORY.
+def product_category(category, generic_name):
+    category = _text(category)
+    if category:
+        return category
+    letters = " ".join(re.sub(r"[^A-Z]", " ", str(generic_name or "").upper()).split())
+    for pattern, name in CATEGORY_BY_GENERIC_NAME:
+        if pattern.search(letters):
+            return name
+    return OTHER_CATEGORY
+
+
 def load_catalog(path=PRODUCTS_CSV):
     frame = _read(path, ["ProductMain_ID"])
     catalog = {}
@@ -96,7 +132,7 @@ def load_catalog(path=PRODUCTS_CSV):
         catalog[int(row["ProductMain_ID"])] = {
             "name": _text(row.get("name")),
             "generic": _text(row.get("generic_name")),
-            "category": _text(row.get("category")),
+            "category": product_category(row.get("category"), row.get("generic_name")),
             "producer": _text(row.get("producer")),
             "price": _number(row.get("price_toman")),
             "consumerPrice": _number(row.get("consumer_price_toman")),
@@ -188,7 +224,12 @@ class RecommendationService:
                 ["MainAccount_ID", "LatitudePoint", "LongitudePoint"]
             ].itertuples(index=False)
         }
-        self._category_sets = self._build_category_sets(self.ctx.train_data)
+        end = pd.Timestamp(self.ctx.reference_date) if self.ctx.reference_date is not None else None
+        window = pd.Timedelta(days=TREND_WINDOW_DAYS)
+        # Trends compare the last TREND_WINDOW_DAYS with the same length before them.
+        self._recent = self._build_recent_purchases(self.ctx.train_data, end, window)
+        self._previous = self._build_recent_purchases(
+            self.ctx.train_data, end - window if end is not None else None, window)
 
     # Build the model from the configured files and warm the live reorder cache.
     @classmethod
@@ -225,15 +266,26 @@ class RecommendationService:
                     break
         return names
 
-    # Record which catalog categories each pharmacy bought, for category trends.
-    def _build_category_sets(self, train_data):
-        categories = {product: info["category"] for product, info in self.catalog.items()
-                      if info.get("category")}
-        if not categories:
+    # Per pharmacy, the generics and categories it bought in the window before
+    # end with the number of order days of each, and its number of order days
+    # in that time ("days"), for trends.
+    def _build_recent_purchases(self, train_data, end, window):
+        if train_data.empty or end is None:
             return {}
-        bought = train_data[["MainAccount_ID", "ProductMain_ID"]].drop_duplicates()
-        bought = bought.assign(category=bought["ProductMain_ID"].map(categories)).dropna()
-        return bought.groupby("MainAccount_ID")["category"].agg(set).to_dict()
+        dates = train_data["CreateDate"]
+        recent = train_data.loc[(dates > end - window) & (dates <= end),
+                                ["MainAccount_ID", "ProductMain_ID", "Generic_ID", "CreateDate"]]
+        recent = recent.assign(day=recent["CreateDate"].dt.normalize())
+        categories = {product: info["category"] for product, info in self.catalog.items()}
+        recent = recent.assign(category=recent["ProductMain_ID"].map(categories))
+        purchases = {pharmacy: {"generics": {}, "categories": {}, "days": count}
+                     for pharmacy, count in recent.groupby("MainAccount_ID")["day"].nunique().items()}
+        for column, key in (("Generic_ID", "generics"), ("category", "categories")):
+            days = (recent.dropna(subset=[column]).drop_duplicates(["MainAccount_ID", column, "day"])
+                    .groupby(["MainAccount_ID", column]).size())
+            for (pharmacy, value), count in days.items():
+                purchases[pharmacy][key][value] = count
+        return purchases
 
     # ------------------------------------------------------------------
     # Stock
@@ -343,8 +395,8 @@ class RecommendationService:
             "name": info.get("name") or f"کالای {product_id}",
             "generic": info.get("generic") or self._generic_names.get(generic_id),
             "genericId": generic_id,
-            "category": info.get("category"),
-            "categoryId": info.get("category"),
+            "category": info.get("category", OTHER_CATEGORY),
+            "categoryId": info.get("category", OTHER_CATEGORY),
             "brand": info.get("producer"),
             "producer": info.get("producer"),
             "price": info.get("price"),
@@ -365,13 +417,25 @@ class RecommendationService:
         ))
 
     # List active products, most purchased first, with the pharmacy's stock if given.
-    def products(self, query="", limit=24, offset=0, pharmacy_id=None):
+    def products(self, query="", limit=24, offset=0, pharmacy_id=None, category=None):
         query = str(query).strip()
         ids = self._product_order
+        if category:
+            ids = [p for p in ids if self.catalog.get(p, {}).get("category", OTHER_CATEGORY) == category]
         if query:
             ids = [p for p in ids if query in self._search_text(p)]
         page = ids[max(0, offset):max(0, offset) + max(0, limit)]
         return {"total": len(ids), "items": [self.product_view(p, pharmacy_id) for p in page]}
+
+    # The categories of the recommendable products with their product counts,
+    # largest first and OTHER_CATEGORY last, for the website's category filter.
+    def categories(self):
+        counts = {}
+        for product in self._product_order:
+            category = self.catalog.get(product, {}).get("category", OTHER_CATEGORY)
+            counts[category] = counts.get(category, 0) + 1
+        ordered = sorted(counts.items(), key=lambda item: (item[0] == OTHER_CATEGORY, -item[1], item[0]))
+        return {"items": [{"name": name, "productCount": count} for name, count in ordered]}
 
     # Describe one product and the recommendable products of its generic group.
     def product(self, product_id, pharmacy_id=None):
@@ -389,7 +453,7 @@ class RecommendationService:
     # ------------------------------------------------------------------
 
     # Convert one engine row into the structure rendered by suggestion cards.
-    def _recommendation_view(self, pharmacy_id, row, rank, weights, sections=None):
+    def _recommendation_view(self, pharmacy_id, row, rank, sections=None):
         features = row.get("product_scores", {})
         generic_scores = row.get("generic_scores", {})
         view = {
@@ -427,14 +491,7 @@ class RecommendationService:
             })
             return view
 
-        # Order reasons by their weighted contribution to the final score.
-        contributions = {name: weight * float(generic_scores.get(name, 0.0))
-                         for name, weight in weights.items()}
-        ordered = [name for name in sorted(contributions, key=lambda name: -contributions[name])
-                   if contributions[name] > 0]
-        reasons = [SOURCE_REASONS[name] for name in ordered]
-        if (_float(features.get("recent_preference")) or 0) > 0:
-            reasons.append("recent")
+        reasons = self._reasons(pharmacy_id, row["generic_id"], generic_scores, features)
 
         if rank < 3:
             level = "top"
@@ -445,43 +502,74 @@ class RecommendationService:
         else:
             level = "recommended"
 
-        # Any matching rule means the suggestion is driven by the basket itself, even
-        # when the pharmacy's history outweighs it; otherwise use the strongest source.
+        # A basket match puts the suggestion with the basket, even when the
+        # pharmacy's history outweighs it; then its own history; then the area.
         section = None
         if sections:
-            if (_float(generic_scores.get("rule")) or 0) > 0:
+            if "cartTogether" in reasons:
                 section = sections["rule"]
+            elif row["generic_id"] in self.ctx.pharmacy_history.get(pharmacy_id, set()):
+                section = sections["self"]
             else:
-                section = sections.get(ordered[0] if ordered else "self", sections["self"])
+                section = sections["neighbor"]
 
-        view.update({"level": level, "reasons": reasons or ["popular"], "section": section})
+        view.update({"level": level, "reasons": reasons, "section": section})
         return view
 
+    # The reasons shown for a suggestion: only the ones that really hold, most
+    # personal first, at most MAX_REASONS. "popular" is given only for a
+    # generic the pharmacy never bought, where popularity is the actual reason.
+    def _reasons(self, pharmacy_id, generic_id, generic_scores, features):
+        bought = self.ctx.pharmacy_product_frequency.get((pharmacy_id, generic_id), 0)
+        neighbors = self.ctx.neighbor_dict.get(pharmacy_id, [])
+        reasons = []
+        if (_float(generic_scores.get("rule")) or 0) >= REASON_MIN_BASKET_SCORE:
+            reasons.append("cartTogether")
+        if bought >= REASON_MIN_OWN_PURCHASES:
+            reasons.append("frequentBuy")
+        if (_float(features.get("recent_preference")) or 0) > 0:
+            reasons.append("recent")
+        if (len(neighbors) >= TREND_MIN_NEIGHBORS
+                and (_float(generic_scores.get("neighbor")) or 0) >= REASON_MIN_NEIGHBOR_SHARE):
+            reasons.append("nearbyPopular")
+        if bought == 0:
+            reasons.append("popular")
+        return reasons[:MAX_REASONS] or ["recent" if bought else "popular"]
+
     # Convert engine rows, ranking regular suggestions separately from reminders.
-    def _views(self, pharmacy_id, rows, weights, sections=None):
+    def _views(self, pharmacy_id, rows, sections=None):
         views = []
         rank = 0
         for row in rows:
-            views.append(self._recommendation_view(pharmacy_id, row, rank, weights, sections))
+            views.append(self._recommendation_view(pharmacy_id, row, rank, sections))
             if row["recommendation_type"] != "reorder":
                 rank += 1
         return views
 
     # Homepage suggestions: all due reminders first, then up to top_n regular items.
+    # The regular items are drawn from twice as many candidates and re-ranked
+    # so that one category does not fill the list (SUGGESTION_DIVERSITY_DECAY).
     def suggestions(self, pharmacy_id, top_n=12):
-        rows = self.homepage.homepage_recommend_products(pharmacy_id, top_n=top_n)
-        return {"items": self._views(pharmacy_id, rows, self.homepage.weights)}
+        rows = self.homepage.homepage_recommend_products(pharmacy_id, top_n=2 * top_n)
+        reminders = [row for row in rows if row["recommendation_type"] == "reorder"]
+        regular = diversify([row for row in rows if row["recommendation_type"] != "reorder"],
+                            self._row_category, SUGGESTION_DIVERSITY_DECAY, top_n)
+        return {"items": self._views(pharmacy_id, reminders + regular)}
+
+    # Catalog category of an engine row's selected product.
+    def _row_category(self, row):
+        return self.catalog.get(row["selected_product_id"], {}).get("category", OTHER_CATEGORY)
 
     # Basket suggestions, each tagged with the page section it belongs to.
     def cross_sell(self, pharmacy_id, basket, top_n=12):
         rows = self.recommender.cross_selling_recommend_products(
             pharmacy_id, [int(product) for product in basket], top_n=top_n)
-        return {"items": self._views(pharmacy_id, rows, self.recommender.weights, CROSS_SELL_SECTIONS)}
+        return {"items": self._views(pharmacy_id, rows, CROSS_SELL_SECTIONS)}
 
     # Due reorder reminders only.
     def reorders(self, pharmacy_id):
-        rows = self.homepage.reorder.recommend(pharmacy_id)
-        return {"items": self._views(pharmacy_id, rows, self.homepage.weights)}
+        rows = self.homepage.reorder.recommend(pharmacy_id, limit=REORDER_PAGE_REMINDERS)
+        return {"items": self._views(pharmacy_id, rows)}
 
     # ------------------------------------------------------------------
     # History, trends and rules
@@ -529,47 +617,125 @@ class RecommendationService:
             })
         return {"total": len(orders), "items": items}
 
-    # What nearby pharmacies buy; hidden when there are too few neighbors to stay anonymous.
-    def nearby_trends(self, pharmacy_id, top_n=10):
+    # What nearby pharmacies bought in the last TREND_WINDOW_DAYS: per generic
+    # and category, the share of the area's orders that included it (ranked by
+    # it), how many of the active neighbors (those that bought anything in that
+    # time) bought it, its change against the TREND_WINDOW_DAYS before, and the
+    # pharmacy's own share for comparison. scope "bought" / "not_bought" keeps
+    # the generics the pharmacy ever bought / never bought; "rising" lists the
+    # generics whose share grew most. Hidden when too few neighbors are active
+    # for the shares to stay anonymous.
+    def nearby_trends(self, pharmacy_id, top_n=10, scope="all"):
         neighbors = self.ctx.neighbor_dict.get(pharmacy_id, [])
+        active = [n for n in neighbors if n in self._recent]
         result = {
             "radiusKm": NEIGHBOR_RADIUS_KM,
             "neighborCount": len(neighbors),
+            "activeNeighborCount": len(active),
+            "windowDays": TREND_WINDOW_DAYS,
             "minNeighbors": TREND_MIN_NEIGHBORS,
-            "hidden": len(neighbors) < TREND_MIN_NEIGHBORS,
+            "hidden": len(active) < TREND_MIN_NEIGHBORS,
+            "scope": scope,
+            "counts": {"all": 0, "bought": 0, "not_bought": 0},
             "items": [],
+            "rising": [],
             "categories": [],
         }
         if result["hidden"]:
             return result
 
-        own = self.ctx.pharmacy_history.get(pharmacy_id, set())
-        # Ask for extra candidates: generics out of stock for the pharmacy are skipped.
-        for generic_id, share in self.recommender.neighbor_recommend_products(pharmacy_id, [], top_n * 3):
-            if len(result["items"]) >= top_n:
-                break
+        # Order days per key of the active neighbors in a window, their buyers
+        # and the window's total order days.
+        def totals(purchases, kind):
+            buyers, days = {}, {}
+            for neighbor in active:
+                for key, count in purchases.get(neighbor, {}).get(kind, {}).items():
+                    buyers[key] = buyers.get(key, 0) + 1
+                    days[key] = days.get(key, 0) + count
+            return buyers, days, sum(purchases.get(n, {}).get("days", 0) for n in active)
+
+        buyers, days, area_days = totals(self._recent, "generics")
+        _, before, before_days = totals(self._previous, "generics")
+        own_ever = self.ctx.pharmacy_history.get(pharmacy_id, set())
+        own = self._recent.get(pharmacy_id, {"generics": {}, "days": 0})
+        order = sorted(days, key=lambda key: (-days[key], -buyers[key], str(key)))
+        result["counts"] = {"all": len(order),
+                            "bought": sum(g in own_ever for g in order),
+                            "not_bought": sum(g not in own_ever for g in order)}
+
+        # One trend row for a generic, or None when none of its products can be offered.
+        def row(generic_id):
             product = self.ctx.product_graph_ranker.select_product(pharmacy_id, generic_id)
             if product is None:
-                continue
-            result["items"].append({
+                return None
+            shares = self._trend_shares(buyers[generic_id], len(active), days[generic_id], area_days)
+            own_days = own["generics"].get(generic_id, 0)
+            own_percent = round(100 * own_days / own["days"], 1) if own["days"] else 0.0
+            return {
                 "genericId": generic_id,
                 "genericName": self._generic_names.get(generic_id),
-                "share": _round(share),
-                "percent": _percent(share),
-                "boughtBySelf": generic_id in own,
+                **shares,
+                **self._trend_change(days[generic_id], area_days, before.get(generic_id, 0), before_days),
+                "boughtBySelf": generic_id in own_ever,
+                "yourOrderPercent": own_percent,
+                # The pharmacy orders it in less than half as many of its orders as the area.
+                "belowArea": generic_id in own_ever and own_percent < shares["orderPercent"] / 2,
                 "product": self.product_view(product["selected_product_id"], pharmacy_id),
-            })
+            }
 
-        if self._category_sets:
-            counts = {}
-            for neighbor in neighbors:
-                for category in self._category_sets.get(neighbor, ()):
-                    counts[category] = counts.get(category, 0) + 1
-            ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:8]
-            result["categories"] = [
-                {"name": name, "percent": _percent(count / len(neighbors))} for name, count in ranked
-            ]
+        keep = {"all": lambda g: True, "bought": lambda g: g in own_ever,
+                "not_bought": lambda g: g not in own_ever}.get(scope, lambda g: True)
+        for generic_id in order:
+            if len(result["items"]) >= top_n:
+                break
+            if keep(generic_id) and (item := row(generic_id)) is not None:
+                result["items"].append(item)
+
+        # Rising: bought by enough neighbors not to single one out; new ones
+        # (not bought in the window before) first, then by growth.
+        min_buyers = max(TREND_MIN_NEIGHBORS, round(TREND_RISING_MIN_SHARE * len(active)))
+        changes = {g: self._trend_change(days[g], area_days, before.get(g, 0), before_days)
+                   for g in order if buyers[g] >= min_buyers}
+        rising = [g for g, change in changes.items()
+                  if change["isNew"] or (change["growthPercent"] or 0) >= TREND_RISING_MIN_GROWTH]
+        rising.sort(key=lambda g: (not changes[g]["isNew"], -(changes[g]["growthPercent"] or 0),
+                                   -days[g], str(g)))
+        for generic_id in rising:
+            if len(result["rising"]) >= TREND_RISING_ITEMS:
+                break
+            if (item := row(generic_id)) is not None:
+                result["rising"].append(item)
+
+        cat_buyers, cat_days, _ = totals(self._recent, "categories")
+        order = sorted(cat_days, key=lambda key: (-cat_days[key], -cat_buyers[key], str(key)))
+        result["categories"] = [
+            {"name": name, **self._trend_shares(cat_buyers[name], len(active), cat_days[name], area_days)}
+            for name in order if name != OTHER_CATEGORY][:8]
+        for items in (result["items"], result["rising"], result["categories"]):
+            top = max((item["orderPercent"] for item in items), default=0) or 1
+            for item in items:
+                item["barPercent"] = round(100 * item["orderPercent"] / top)
         return result
+
+    # Change of a share of the area's order days against the window before:
+    # "growthPercent" (None when it was not bought before) and "isNew".
+    @staticmethod
+    def _trend_change(days, area_days, before, before_days):
+        if not before_days or not area_days:
+            return {"growthPercent": None, "isNew": False}
+        if before == 0:
+            return {"growthPercent": None, "isNew": bool(days)}
+        now, then = days / area_days, before / before_days
+        return {"growthPercent": round(100 * (now / then - 1)), "isNew": False}
+
+    # The two trend measures of a generic or category: "percent" of the active
+    # neighbors ("buyers" of "activeNeighbors") that bought it, and
+    # "orderPercent", the share of the area's order days that included it.
+    @staticmethod
+    def _trend_shares(buyers, active, order_days, area_days):
+        return {"share": _round(buyers / active), "percent": _percent(buyers / active),
+                "buyers": buyers, "orderDays": order_days,
+                "orderPercent": round(100 * order_days / area_days, 1) if area_days else 0.0}
 
     # Strongest association rules between generic groups, with readable names.
     def rules(self, limit=50, min_lift=0.0):

@@ -12,7 +12,6 @@ import {
   popularProducts,
   pharmacies,
   campaigns,
-  toFa,
 } from "@/data/demoData";
 import { HERO_IMAGE } from "@/data/assets";
 

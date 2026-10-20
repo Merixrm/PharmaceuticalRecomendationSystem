@@ -148,3 +148,19 @@ class HomepageRecommender:
         due_generics = {row["generic_id"] for row in reorder}
         candidates = self.regular_candidates(pharmacy_id, due_generics)
         return reorder + self.rank_regular(pharmacy_id, candidates, top_n)
+
+
+# Re-rank regular suggestions so no single category takes over the list: each
+# further item of a category already chosen counts decay times less (decay=1
+# keeps the model's order). category_of maps a row to its category.
+def diversify(rows, category_of, decay, top_n):
+    remaining = list(rows)
+    chosen, shown = [], {}
+    while remaining and len(chosen) < top_n:
+        best = max(range(len(remaining)), key=lambda i: (
+            remaining[i]["generic_score"] * decay ** shown.get(category_of(remaining[i]), 0), -i))
+        row = remaining.pop(best)
+        category = category_of(row)
+        shown[category] = shown.get(category, 0) + 1
+        chosen.append(row)
+    return chosen

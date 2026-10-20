@@ -15,6 +15,7 @@ PURCHASE_HORIZON_DAYS, so no future purchase is ever used.
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from config import (
@@ -33,6 +34,9 @@ FEATURES = (OWN + [f"generic_{name}" for name in ("days", "days_90", "days_since
             + ["owns_product", "pharmacy_days_90", "pharmacy_products_90", "pharmacy_share_90",
                "generic_share_90", "product_pharmacies_90", "product_pharmacies_30",
                "brand_share_90", "generic_pharmacies_90"])
+# How nearby pharmacies buy: of the neighbors that bought anything in the
+# last 90 days, the share that bought the product / its generic, and their number.
+NEIGHBOR_FEATURES = ["neighbor_product_share_90", "neighbor_generic_share_90", "active_neighbors_90"]
 
 
 # Return one row per pharmacy, product and purchase day with its generic and lines.
@@ -71,13 +75,15 @@ def _history(past, keys, as_of):
 
 # Return the candidate pharmacy-product pairs at as_of with the FEATURES
 # columns (NaN where the pharmacy has no history), indexed by pharmacy and product.
+# With neighbor_dict, the NEIGHBOR_FEATURES columns are added.
 def build_features(days, as_of, product_to_generic, lookback=PURCHASE_LOOKBACK_DAYS,
-                   popular=PURCHASE_POPULAR_CANDIDATES):
+                   popular=PURCHASE_POPULAR_CANDIDATES, neighbor_dict=None):
+    columns = FEATURES + (NEIGHBOR_FEATURES if neighbor_dict is not None else [])
     as_of = pd.Timestamp(as_of).normalize()
     past = days[(days["CreateDate"] <= as_of)
                 & (days["CreateDate"] > as_of - pd.Timedelta(days=lookback))]
     if past.empty:
-        return pd.DataFrame(columns=FEATURES, index=pd.MultiIndex.from_tuples([], names=KEYS))
+        return pd.DataFrame(columns=columns, index=pd.MultiIndex.from_tuples([], names=KEYS))
     own = _history(past, KEYS, as_of)
     recent = past[past["CreateDate"] > as_of - pd.Timedelta(days=90)]
     latest = past[past["CreateDate"] > as_of - pd.Timedelta(days=30)]
@@ -113,7 +119,54 @@ def build_features(days, as_of, product_to_generic, lookback=PURCHASE_LOOKBACK_D
     features["generic_pharmacies_90"] = generic_pharmacies.reindex(generics).fillna(0).to_numpy()
     features["brand_share_90"] = (features["product_pharmacies_90"]
                                   / features["generic_pharmacies_90"].replace(0, np.nan)).fillna(0)
-    return features[FEATURES].astype("float32")
+    if neighbor_dict is not None:
+        _add_neighbor_features(features, recent, neighbor_dict, pharmacies, products, generics)
+    return features[columns].astype("float32")
+
+
+# Add NEIGHBOR_FEATURES to features in place. Sparse matrices count, for every
+# pharmacy, how many of its neighbors bought each product and generic in the
+# last 90 days (recent), without a table row per neighbor and product.
+def _add_neighbor_features(features, recent, neighbor_dict, pharmacies, products, generics):
+    index = pd.Index(sorted(set(neighbor_dict) | set(recent["MainAccount_ID"])))
+    position = pd.Series(np.arange(len(index)), index=index)
+    rows, columns = [], []
+    for pharmacy, neighbors in neighbor_dict.items():
+        rows += [position[pharmacy]] * len(neighbors)
+        columns += list(position.reindex(neighbors).to_numpy())
+    adjacency = sparse.csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, columns)),
+                                  shape=(len(index), len(index)))
+    buyer = position.reindex(recent["MainAccount_ID"]).to_numpy()
+
+    # Return, per candidate, how many neighbors bought its key (product or generic).
+    def neighbor_buyers(keys, candidate_keys):
+        codes = pd.Index(pd.unique(keys))
+        bought = sparse.csr_matrix(
+            (np.ones(len(keys), dtype=np.float32), (buyer, codes.get_indexer(keys))),
+            shape=(len(index), len(codes)))
+        bought.data[:] = 1  # several purchase days count once
+        counts = (adjacency @ bought).tocsr()
+        row = position.reindex(pharmacies).fillna(-1).astype(int).to_numpy()
+        column = codes.get_indexer(candidate_keys)
+        valid = (row >= 0) & (column >= 0)
+        result = np.zeros(len(row), dtype=np.float32)
+        if valid.any():
+            result[valid] = np.asarray(counts[row[valid], column[valid]]).ravel()
+        return result
+
+    active = sparse.csr_matrix(
+        (np.ones(len(buyer), dtype=np.float32), (buyer, np.zeros(len(buyer), dtype=int))),
+        shape=(len(index), 1))
+    active.data[:] = 1
+    active_neighbors = np.asarray(adjacency @ active.toarray()).ravel()
+    row = position.reindex(pharmacies).fillna(-1).astype(int).to_numpy()
+    count = np.where(row >= 0, active_neighbors[np.clip(row, 0, None)], 0)
+    features["active_neighbors_90"] = count
+    with np.errstate(divide="ignore", invalid="ignore"):
+        features["neighbor_product_share_90"] = np.where(
+            count > 0, neighbor_buyers(recent["ProductMain_ID"].to_numpy(), products) / count, np.nan)
+        features["neighbor_generic_share_90"] = np.where(
+            count > 0, neighbor_buyers(recent["Generic_ID"].to_numpy(), generics) / count, np.nan)
 
 
 # Return the pharmacy-product pairs bought in (start, start + horizon days].
@@ -146,10 +199,11 @@ class PurchaseModel:
     def __init__(self, train_data, reference_date, product_to_generic,
                  horizon=PURCHASE_HORIZON_DAYS, snapshots=PURCHASE_TRAINING_SNAPSHOTS,
                  negative_sample=PURCHASE_NEGATIVE_SAMPLE, seed=42, target="horizon",
-                 popular=None):
+                 popular=None, neighbor_dict=None):
         self.horizon = horizon
         self.product_to_generic = product_to_generic
         self.popular = PURCHASE_POPULAR_CANDIDATES if popular is None else popular
+        self.neighbor_dict = neighbor_dict
         self.negative_sample = negative_sample
         days = purchase_days(train_data)
         reference = pd.Timestamp(reference_date).normalize()
@@ -157,7 +211,8 @@ class PurchaseModel:
         frames, labels = [], []
         for step in range(1, snapshots + 1):
             as_of = reference - pd.Timedelta(days=horizon * step)
-            features = build_features(days, as_of, product_to_generic, popular=self.popular)
+            features = build_features(days, as_of, product_to_generic, popular=self.popular,
+                                      neighbor_dict=neighbor_dict)
             if features.empty:
                 continue
             if target == "next_order":
@@ -183,7 +238,8 @@ class PurchaseModel:
     # its median gap between those purchases (NaN when unknown). The classifier
     # saw only a sample of the negatives, so its odds are scaled back by it.
     def predict(self, days, as_of):
-        features = build_features(days, as_of, self.product_to_generic, popular=self.popular)
+        features = build_features(days, as_of, self.product_to_generic, popular=self.popular,
+                                  neighbor_dict=self.neighbor_dict)
         frame = pd.DataFrame({"owned": features["owns_product"] > 0,
                               "generic_days_since_last": features["generic_days_since_last"],
                               "generic_median_gap": features["generic_median_gap"]},

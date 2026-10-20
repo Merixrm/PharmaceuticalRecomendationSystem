@@ -1,6 +1,5 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { cn } from "@/lib/utils";
 
 const icons = {
   antibiotic: "M16 8a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm-3 5h6a3 3 0 0 1 0 6h-1v2h-3v-2h-2a3 3 0 0 1 0-6z",

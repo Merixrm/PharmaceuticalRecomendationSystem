@@ -3,7 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { Search, ChevronRight, ChevronLeft } from "lucide-react";
 import ProductCard from "@/components/ProductCard";
 import ApiState from "@/components/ApiState";
-import { useProducts } from "@/api/recommender";
+import CategorySelect from "@/components/CategorySelect";
+import { useCategories, useProducts } from "@/api/recommender";
 import { usePharmacyId } from "@/lib/pharmacy-context";
 import { toFa } from "@/lib/format";
 
@@ -14,6 +15,7 @@ export default function PharmacyProducts() {
   const urlQuery = searchParams.get("query") || "";
   const [query, setQuery] = useState(urlQuery);
   const [page, setPage] = useState(0);
+  const [category, setCategory] = useState("");
 
   // The header search box navigates here with ?query=...
   useEffect(() => {
@@ -22,7 +24,9 @@ export default function PharmacyProducts() {
   }, [urlQuery]);
 
   const { pharmacyId } = usePharmacyId();
-  const products = useProducts(query.trim(), PAGE_SIZE, page * PAGE_SIZE, { pharmacyId });
+  const products = useProducts(query.trim(), PAGE_SIZE, page * PAGE_SIZE, { pharmacyId, category });
+  const categories = useCategories();
+  const categoryOptions = (categories.data?.items ?? []).map((c) => ({ name: c.name, count: c.productCount }));
   const total = products.data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -48,6 +52,15 @@ export default function PharmacyProducts() {
           className="w-full rounded-xl border border-input bg-card py-2.5 pe-10 ps-4 text-sm outline-none focus:border-primary"
         />
       </div>
+
+      <CategorySelect
+        value={category}
+        onChange={(value) => {
+          setCategory(value);
+          setPage(0);
+        }}
+        options={categoryOptions}
+      />
 
       <ApiState query={products} isEmpty={(d) => d.items.length === 0} emptyText="محصولی پیدا نشد.">
         {(data) => (

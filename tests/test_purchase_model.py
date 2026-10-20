@@ -62,6 +62,22 @@ class PurchaseModelTests(unittest.TestCase):
         self.assertEqual(row["median_gap"], 7)
         self.assertNotIn((10, 3), features.index)
 
+    # Of a pharmacy's neighbors that bought anything in the last 90 days, the
+    # share that bought each candidate product and generic.
+    def test_neighbor_features(self):
+        days = purchase_days(sales())
+        mapping = {1: "A", 2: "B", 3: "C"}
+        # 10's neighbors: 11 and 12 (active), 99 (never bought anything).
+        neighbors = {10: [11, 12, 99], 11: [10], 12: [10], 99: [10]}
+        features = build_features(days, "2025-05-25", mapping, popular=3, neighbor_dict=neighbors)
+        row = features.loc[(10, 1)]
+        self.assertEqual(row["active_neighbors_90"], 2)
+        self.assertEqual(row["neighbor_product_share_90"], 1.0)
+        self.assertEqual(row["neighbor_generic_share_90"], 1.0)
+        self.assertEqual(features.loc[(10, 2), "neighbor_product_share_90"], 0.0)
+        self.assertTrue(pd.isna(features.loc[(15, 1), "neighbor_product_share_90"]))
+        self.assertNotIn("active_neighbors_90", build_features(days, "2025-05-25", mapping).columns)
+
     # The weekly product is far more likely than the one-off, and reminders,
     # homepage and cross-selling all rank with the model.
     def test_engines_rank_with_the_model(self):

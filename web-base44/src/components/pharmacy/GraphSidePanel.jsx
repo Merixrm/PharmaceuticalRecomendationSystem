@@ -1,5 +1,5 @@
 import React from "react";
-import { X, Link2, Network, GitBranch, MousePointerClick } from "lucide-react";
+import { X, Link2, GitBranch, MousePointerClick } from "lucide-react";
 import { toFa } from "@/data/demoData";
 import { edgeById, nodeConnections, nodeLabel, graphStats, generics } from "@/data/genericGraphData";
 

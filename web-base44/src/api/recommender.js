@@ -62,10 +62,13 @@ export const recApi = {
     }),
   reorders: (id) => request(`/pharmacies/${id}/reorders`),
   history: (id, limit = 20, offset = 0) => request(`/pharmacies/${id}/history?${qs({ limit, offset })}`),
-  nearbyTrends: (id, topN = 10) => request(`/pharmacies/${id}/nearby-trends?${qs({ top_n: topN })}`),
+  // scope: "all", "bought" (generics the pharmacy bought) or "not_bought".
+  nearbyTrends: (id, topN = 10, scope = "all") =>
+    request(`/pharmacies/${id}/nearby-trends?${qs({ top_n: topN, scope })}`),
   // pharmacyId, when given, returns the stock of that pharmacy's serving warehouse.
-  products: (query = "", limit = 24, offset = 0, pharmacyId) =>
-    request(`/products?${qs({ query, limit, offset, pharmacy_id: pharmacyId })}`),
+  products: (query = "", limit = 24, offset = 0, pharmacyId, category) =>
+    request(`/products?${qs({ query, limit, offset, pharmacy_id: pharmacyId, category })}`),
+  categories: () => request("/categories"),
   product: (id, pharmacyId) => request(`/products/${id}?${qs({ pharmacy_id: pharmacyId })}`),
   rules: (limit = 50) => request(`/rules?${qs({ limit })}`),
 };
@@ -125,11 +128,17 @@ export const useHistory = (id, limit = 20, offset = 0) =>
     placeholderData: keepPreviousData,
   });
 
-export const useNearbyTrends = (id, topN = 10) =>
-  useRecQuery(["nearby-trends", id, topN], () => recApi.nearbyTrends(id, topN), { enabled: hasId(id) });
-
-export const useProducts = (query = "", limit = 24, offset = 0, { pharmacyId, ...options } = {}) =>
-  useRecQuery(["products", query, limit, offset, pharmacyId], () => recApi.products(query, limit, offset, pharmacyId), {
+export const useNearbyTrends = (id, topN = 10, scope = "all") =>
+  useRecQuery(["nearby-trends", id, topN, scope], () => recApi.nearbyTrends(id, topN, scope), {
+    enabled: hasId(id),
     placeholderData: keepPreviousData,
-    ...options,
   });
+
+export const useProducts = (query = "", limit = 24, offset = 0, { pharmacyId, category, ...options } = {}) =>
+  useRecQuery(
+    ["products", query, limit, offset, pharmacyId, category],
+    () => recApi.products(query, limit, offset, pharmacyId, category),
+    { placeholderData: keepPreviousData, ...options }
+  );
+
+export const useCategories = () => useRecQuery(["categories"], () => recApi.categories());
