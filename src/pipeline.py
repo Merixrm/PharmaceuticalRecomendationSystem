@@ -1,6 +1,7 @@
 """Store shared model artifacts and assemble the training pipeline."""
 
 from dataclasses import dataclass, field
+import gc
 from typing import Optional
 
 import numpy as np
@@ -46,6 +47,7 @@ from products import (
     ProductGraphRanker,
     recommendable_groups,
 )
+from cooccurrence import CooccurrenceIndex
 from purchase_model import PurchaseModel, PurchaseScores
 from temporal import build_reorder_stats, LiveReorderHistory
 
@@ -86,6 +88,9 @@ class RecommenderContext:
     # purchase model predictions (purchase_model.PurchaseScores) at the
     # reference date, or None to use the history-based engines
     purchase_scores: object = None
+    # generic co-purchase counts (cooccurrence.CooccurrenceIndex) that score
+    # basket additions together with the purchase model
+    cooccurrence: object = None
 
 
 # Bundle training statistics and model components into a shared context.
@@ -176,6 +181,29 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
     # remaining products of each generic can be selected and recommended.
     generic_to_products = recommendable_groups(
         generic_to_products, load_blocked_products(products_path))
+
+    # ==========================================================
+    # 2b) Purchase model — trained on past snapshots of TRAIN only.
+    # Built before the association rules so that its training peak does not
+    # add to theirs (the API must fit in the server's memory).
+    # ==========================================================
+    purchase_scores = cooccurrence = None
+    if USE_PURCHASE_MODEL:
+        if verbose:
+            print("\n" + "=" * 90)
+            print("Purchase Model")
+            print("=" * 90)
+        last_train_date = train_data["CreateDate"].max()
+        purchase_model = PurchaseModel(train_data, last_train_date, product_to_generic)
+        if purchase_model.classifier is not None:
+            purchase_scores = PurchaseScores(purchase_model, train_data, last_train_date,
+                                             generic_to_products)
+            cooccurrence = CooccurrenceIndex(train_data)
+        del purchase_model
+        gc.collect()
+        if verbose:
+            print("  Trained." if purchase_scores is not None
+                  else "  Too little data; using the history-based engines.")
 
     # ==========================================================
     # 3) EDA
@@ -326,21 +354,9 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
     )
     ctx.live_reorder_history = LiveReorderHistory(sales_path, product_to_generic)
 
-    # ==========================================================
-    # 9) Purchase model — trained on past snapshots of TRAIN only
-    # ==========================================================
-    if USE_PURCHASE_MODEL:
-        if verbose:
-            print("\n" + "=" * 90)
-            print("Purchase Model")
-            print("=" * 90)
-        purchase_model = PurchaseModel(train_data, reference_date, product_to_generic)
-        if purchase_model.classifier is not None:
-            ctx.purchase_scores = PurchaseScores(purchase_model, train_data, reference_date,
-                                                 product_graph_ranker.generic_to_products)
-        if verbose:
-            print("  Trained." if ctx.purchase_scores is not None
-                  else "  Too little data; using the history-based engines.")
+    # The purchase model and co-occurrence index (step 2b) rank the engines.
+    ctx.purchase_scores = purchase_scores
+    ctx.cooccurrence = cooccurrence
     recommender = CrossSellingRecommender(ctx)
     homepage = HomepageRecommender(ctx)
 

@@ -8,8 +8,9 @@ from config import NEIGHBOR_WEIGHT, PURCHASE_RULE_WEIGHT, RULE_WEIGHT, SELF_WEIG
 from temporal import ReorderRecommender, resolve_request_date
 
 DEFAULT_WEIGHTS = {"rule": RULE_WEIGHT, "self": SELF_WEIGHT, "neighbor": NEIGHBOR_WEIGHT}
-# With a purchase model, "self" is the pharmacy's purchase probability. The
-# tiny neighbor weight only breaks ties and lets explanations name it.
+# With a purchase model, "self" is the pharmacy's purchase probability and
+# "rule" the basket's co-occurrence score (src/cooccurrence.py). The tiny
+# neighbor weight only breaks ties and lets explanations name it.
 PURCHASE_WEIGHTS = {"rule": PURCHASE_RULE_WEIGHT, "self": 1.0, "neighbor": 0.001}
 
 
@@ -122,7 +123,9 @@ class CrossSellingRecommender:
     def regular_candidates(self, pharmacy_id, basket, excluded=()):
         scores = self._scores()
         if scores is not None:
-            association = self._association_candidates(basket)
+            cooccurrence = getattr(self.ctx, "cooccurrence", None)
+            association = (cooccurrence.scores(basket) if cooccurrence is not None
+                           else self._association_candidates(basket))
             skip = set(basket) | set(excluded)
             candidates = {}
             for item in scores.generics(pharmacy_id, skip):

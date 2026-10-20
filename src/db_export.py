@@ -21,6 +21,7 @@ from config import (
     CUSTOMER_COMPANY_TYPE,
     CUSTOMERS_CSV,
     DATA_DIR,
+    EXPORT_OVERLAP_DAYS,
     EXPORT_START_DATE,
     GENERIC_MAPPING_PATH,
     GENERIC_OVERRIDES_CSV,
@@ -274,16 +275,42 @@ def _replace(path, write):
     temporary.replace(path)
 
 
+# Return the date from which an incremental export reads the sales again:
+# overlap_days before the newest exported sale ("YYYY-MM-DD"), or None when
+# there is no exported sales file to extend.
+def incremental_start(sales_path, overlap_days=EXPORT_OVERLAP_DAYS):
+    path = Path(sales_path)
+    if not path.exists():
+        return None
+    newest = None
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.reader(handle):
+            if row and (newest is None or row[-1] > newest):
+                newest = row[-1]
+    if newest is None:
+        return None
+    return (pd.Timestamp(newest).normalize() - pd.Timedelta(days=overlap_days)).strftime("%Y-%m-%d")
+
+
 # Stream the sales lines into the headerless sales CSV and return the row count.
-def export_sales(conn, path, start, company_type):
+# With keep_before, the existing lines before that date are kept and only the
+# sales from it on are read from the database (an incremental export).
+def export_sales(conn, path, start, company_type, keep_before=None):
     count = 0
 
     def write(temporary):
         nonlocal count
-        cursor = conn.cursor()
-        cursor.execute(SALES_SQL, {"start": start, "company_type": company_type})
         with open(temporary, "w", newline="", encoding="utf-8") as handle:
             writer = csv.writer(handle)
+            if keep_before is not None:
+                # Dates are ISO text, so text order is date order.
+                with open(path, newline="", encoding="utf-8") as existing:
+                    for row in csv.reader(existing):
+                        if row and row[-1] < keep_before:
+                            writer.writerow(row)
+                            count += 1
+            cursor = conn.cursor()
+            cursor.execute(SALES_SQL, {"start": keep_before or start, "company_type": company_type})
             for order_id, pharmacy_id, product_id, qty, created in cursor:
                 writer.writerow([order_id, pharmacy_id, product_id, format_qty(qty), format_date(created)])
                 count += 1
@@ -331,15 +358,26 @@ def write_review(products_path=PRODUCTS_CSV, sales_path=SALES_CSV, review_path=G
     return len(review)
 
 
-# Export every file and return the number of rows written per file.
+# Export every file and return the number of rows written per file. With
+# incremental=True, sales and orders older than EXPORT_OVERLAP_DAYS before
+# the newest exported sale are kept from the existing files and only the
+# newer ones are read again, which keeps the database load small; the other
+# files are small and always read in full.
 def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
-               company_type=CUSTOMER_COMPANY_TYPE, log=print):
+               company_type=CUSTOMER_COMPANY_TYPE, log=print, incremental=False):
     output_dir = Path(output_dir)
     paths = {name: output_dir / Path(default).name for name, default in (
         ("sales", SALES_CSV), ("customers", CUSTOMERS_CSV), ("mapping", GENERIC_MAPPING_PATH),
         ("products", PRODUCTS_CSV), ("stock", STOCK_CSV), ("pharmacies", PHARMACIES_CSV),
         ("orders", ORDERS_CSV))}
-    params = {"start": start, "company_type": company_type}
+    since = None
+    if incremental and paths["orders"].exists():
+        since = incremental_start(paths["sales"])
+        if since is not None and since <= start:
+            since = None
+        log(f"Incremental export: sales and orders from {since}." if since
+            else "No earlier export to extend: exporting everything.")
+    params = {"start": since or start, "company_type": company_type}
     counts = {}
 
     log("Products ...")
@@ -363,6 +401,10 @@ def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
     orders["status"] = orders["status"].map(clean_text)
     orders["net_amount_toman"] = orders.pop("net_amount_rial").map(to_toman).astype("Int64")
     orders["CreateDate"] = orders["CreateDate"].map(format_date)
+    if since is not None:
+        kept = pd.read_csv(paths["orders"], low_memory=False)
+        kept = kept[kept["CreateDate"].astype(str) < since]
+        orders = pd.concat([kept.astype({"net_amount_toman": "Int64"}), orders], ignore_index=True)
     write_csv(orders, paths["orders"])
     counts["orders"] = len(orders)
 
@@ -386,7 +428,7 @@ def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
     counts["stock"] = len(stock)
 
     log("Sales lines (the largest query) ...")
-    counts["sales"] = export_sales(conn, paths["sales"], start, company_type)
+    counts["sales"] = export_sales(conn, paths["sales"], start, company_type, keep_before=since)
     return counts
 
 
@@ -400,6 +442,9 @@ if __name__ == "__main__":
                         help="First invoice date to export (YYYY-MM-DD).")
     parser.add_argument("--output-dir", default=str(DATA_DIR),
                         help="Folder to write the files to.")
+    parser.add_argument("--incremental", action="store_true",
+                        help=f"Read only the sales and orders of the last {EXPORT_OVERLAP_DAYS} "
+                             "days before the newest exported sale again (for scheduled runs).")
     parser.add_argument("--regroup", action="store_true",
                         help="Only regroup the exported Products.csv into generics "
                              "(no database needed).")
@@ -419,7 +464,7 @@ if __name__ == "__main__":
         raise SystemExit
     began = time.time()
     with connect() as connection:
-        result = export_all(connection, args.output_dir, args.start)
+        result = export_all(connection, args.output_dir, args.start, incremental=args.incremental)
     for name, rows in result.items():
         print(f"  {name:11s} {rows:>12,} rows")
     print(f"Done in {time.time() - began:.0f}s.")

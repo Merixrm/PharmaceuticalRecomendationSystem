@@ -33,6 +33,7 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 | Component | Technique | Module |
 | --- | --- | --- |
 | Association rules | FP-Growth frequent itemsets filtered by confidence and lift | `src/association_rules.py` |
+| Basket co-occurrence | Smoothed share of invoices in which two generics were bought together; scores basket additions | `src/cooccurrence.py` |
 | Pharmacy history | Invoice frequency of each generic for the pharmacy | `src/cross_selling.py`, `src/homepage.py` |
 | Neighbor history | Purchases of pharmacies within 1 km (haversine BallTree) | `src/geospatial.py` |
 | Global popularity | Distinct-invoice purchase counts across all pharmacies | `src/homepage.py` |
@@ -195,6 +196,21 @@ What is exported:
 - **Stock** (`WM.Stock`), **orders** and their status (`WM.SalesOrders_StateInfo`).
 
 Every file is first written next to its target and then moved into place, so the model never reads a half-written file.
+
+### Refresh the data automatically
+
+[`scripts/refresh_data.sh`](scripts/refresh_data.sh) keeps the data current without manual work. It opens the SSH tunnel when needed, runs an **incremental** export, rewrites the review list and restarts the API, which then rebuilds the model on the new data (the website shows a loading message for a few minutes). The export only reads from the database: an incremental run reads the sales and orders of the last `EXPORT_OVERLAP_DAYS` (30) before the newest exported sale again, so late edits and deletions in that window are picked up, and keeps the older rows from the existing files; the small tables (products, stock, pharmacies, customers) are always read in full. Without earlier files it exports everything.
+
+1. Set up key-based SSH login to the tunnel server for the user that runs cron (`ssh-copy-id -p <ssh-port> <ssh-user>@<ssh-server>`), because cron can't type a password.
+2. In `.env`, set `DB_SSH_TUNNEL` (the ssh arguments of the tunnel, see `.env.example`) and, if the API does not run with Docker Compose, `REFRESH_RESTART_COMMAND=scripts/start_api.sh` ([`scripts/start_api.sh`](scripts/start_api.sh) stops the running API and starts it again in the background, logging to `api.log`). The machine needs Python with `requirements.txt` installed (`REFRESH_PYTHON`, default `myenv`).
+3. Run it once by hand to check it: `scripts/refresh_data.sh`
+4. Schedule it, for example every night at 03:30 (`crontab -e`):
+
+   ```cron
+   30 3 * * * cd /path/to/PharmaceuticalRecomendationSystem && scripts/refresh_data.sh >> refresh.log 2>&1
+   ```
+
+A run that starts while another is still busy exits at once. If the tunnel can't be opened, the run stops with an error and the existing files stay as they were. To run an incremental export by hand: `./myenv/bin/python src/db_export.py --incremental`.
 
 After changing the grouping rules (`CATCH_ALL_*` in `src/config.py`) or `generic_overrides.csv`, regroup the exported products without the database; this rewrites `generic_id` in `Products.csv` and `generic_mapping.json`, then restart the API:
 
@@ -443,7 +459,7 @@ Things to know:
 5. **Purchase model (default).** A gradient-boosted classifier ([`src/purchase_model.py`](src/purchase_model.py)) estimates, for every pharmacy and product, the probability that the pharmacy buys it within `PURCHASE_HORIZON_DAYS` (30). Candidates are the products the pharmacy bought in the last `PURCHASE_LOOKBACK_DAYS` plus the `PURCHASE_POPULAR_CANDIDATES` most widely bought products, so popular products it never bought compete on the same scale. Features: how often, how recently and how regularly the pharmacy bought the product and its generic, how active the pharmacy is, and how popular the product and its brand are. It is trained on `PURCHASE_TRAINING_SNAPSHOTS` past snapshots of the training data (features at a date, labels from the following 30 days), so it never sees the future; only `PURCHASE_NEGATIVE_SAMPLE` of the non-purchases are kept for training and the probabilities are corrected for that. All three outputs rank with it:
    - **Reorder reminders:** the pharmacy's own generics with a probability of at least `REORDER_MIN_PROBABILITY`, most likely first, at most `MAX_REORDER_REMINDERS`. The last purchase, usual interval and due date shown come from the pharmacy's history of the generic. A purchase in the live sales file after the prediction date clears the reminder until the generic is due again.
    - **Homepage:** the remaining generics by probability, each with the product the model rates highest, then the most popular products for pharmacies with little history.
-   - **Cross-selling:** `PURCHASE_RULE_WEIGHT × rule score + probability`, so a matching association rule comes first and the pharmacy's likely purchases fill the rest, then popular products.
+   - **Cross-selling:** `PURCHASE_RULE_WEIGHT × co-occurrence score + probability`, then popular products. The co-occurrence score ([`src/cooccurrence.py`](src/cooccurrence.py)) is, for the best generic in the basket, the share of its training invoices that also contained the candidate, smoothed by `COOCCURRENCE_SMOOTHING` and ignoring pairs bought together fewer than `COOCCURRENCE_MIN_PAIRS` times. It gives 97% of baskets a signal, against 15% for the FP-Growth rules (which match only frequent, confident patterns and are now used only by the fallback, the `/rec-api/rules` page and the demos), and on the hold-out raised the cross-selling hit rate from 22.5% to 31.4%.
 
    On the chronological hold-out (2000 cases per task) it beats the history blends below and both baselines: cross-selling hit rate 22.5% (was 20.9%), homepage NDCG 0.083 (was 0.077) and hit rate 40.6% (was 37.9%), and 24.9% of reminders followed by a purchase within 30 days (was 15.8%; the pharmacy's most-bought generics reach 20.6%). Points 6 and 7 and the due-date rules of point 9 apply only with `USE_PURCHASE_MODEL = False`, or when the data is too small to train the model.
 6. **Cross-selling score (fallback).** Regular cross-selling combines three normalized sources:

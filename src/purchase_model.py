@@ -226,13 +226,19 @@ class PurchaseScores:
         frame = model.predict(days, as_of).reset_index()
         frame = frame[frame["ProductMain_ID"].isin(allowed)]
         frame = frame.sort_values(["MainAccount_ID", "probability", "ProductMain_ID"],
-                                  ascending=[True, False, True])
-        self.by_pharmacy = {}
-        for pharmacy, group in frame.groupby("MainAccount_ID", sort=False):
-            self.by_pharmacy[pharmacy] = list(zip(
-                group["ProductMain_ID"].tolist(), group["probability"].tolist(),
-                group["owned"].tolist(), group["generic_days_since_last"].tolist(),
-                group["generic_median_gap"].tolist()))
+                                  ascending=[True, False, True], ignore_index=True)
+        # Compact arrays (a few bytes per candidate) and each pharmacy's slice
+        # of them, instead of millions of Python objects.
+        self._product = frame["ProductMain_ID"].to_numpy()
+        self._probability = frame["probability"].to_numpy(dtype="float32")
+        self._owned = frame["owned"].to_numpy(dtype=bool)
+        self._since = frame["generic_days_since_last"].to_numpy(dtype="float32")
+        self._gap = frame["generic_median_gap"].to_numpy(dtype="float32")
+        pharmacies = frame["MainAccount_ID"].to_numpy()
+        starts = np.flatnonzero(np.r_[True, pharmacies[1:] != pharmacies[:-1]]) if len(frame) else []
+        ends = list(starts[1:]) + [len(frame)] if len(frame) else []
+        self.by_pharmacy = {pharmacies[s].item(): (int(s), int(e)) for s, e in zip(starts, ends)}
+        del frame
         counts = popular_products(days, as_of, allowed, limit=1000, counts=True)
         self.popular = list(counts.index)
         # Share of the most popular product's pharmacies, for explanations.
@@ -244,17 +250,22 @@ class PurchaseScores:
     # Generics in exclude are skipped; own_only keeps the pharmacy's own products.
     def generics(self, pharmacy_id, exclude=(), own_only=False, min_probability=0.0):
         seen, rows = set(exclude), []
-        for product, probability, owned, since, gap in self.by_pharmacy.get(pharmacy_id, []):
+        start, end = self.by_pharmacy.get(pharmacy_id, (0, 0))
+        for i in range(start, end):
+            probability = float(self._probability[i])
             if probability < min_probability:
                 break
+            owned = bool(self._owned[i])
             if own_only and not owned:
                 continue
+            product = self._product[i].item()
             generic = self.product_to_generic[product]
             if generic in seen:
                 continue
             seen.add(generic)
             rows.append({"generic_id": generic, "product_id": product, "probability": probability,
-                         "owned": owned, "days_since_last": since, "median_gap": gap})
+                         "owned": owned, "days_since_last": float(self._since[i]),
+                         "median_gap": float(self._gap[i])})
         return rows
 
     # Return the popular products whose generics are not in exclude, most popular first.
