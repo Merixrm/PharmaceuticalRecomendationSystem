@@ -152,22 +152,24 @@ class ReorderRecommender:
     def __init__(self, ctx):
         self.ctx = ctx
 
-    # Return at most MAX_REORDER_REMINDERS reminders. With a purchase model
+    # Return at most limit (MAX_REORDER_REMINDERS) reminders. With a purchase model
     # (ctx.purchase_scores) they are the pharmacy's own generics it will most
     # likely buy within PURCHASE_HORIZON_DAYS, at least REORDER_MIN_PROBABILITY,
     # most likely first. Without one, the items that are due and not overdue
     # by more than MAX_REORDER_OVERDUE_CYCLES intervals, most due first.
-    def recommend(self, pharmacy_id, as_of_date=None, excluded_generics=(), *, live=None):
+    def recommend(self, pharmacy_id, as_of_date=None, excluded_generics=(), *, live=None,
+                  limit=None):
         date = resolve_request_date(self.ctx.reference_date, as_of_date)
         use_live = as_of_date is None if live is None else live
         history = getattr(self.ctx, "live_reorder_history", None)
         reorder_stats = (history.statistics(date) if use_live and history is not None
                          else self.ctx.reorder_stats)
         excluded = set(excluded_generics)
+        limit = MAX_REORDER_REMINDERS if limit is None else limit
         scores = getattr(self.ctx, "purchase_scores", None)
         if scores is not None:
             return self._predicted(pharmacy_id, date, excluded, scores,
-                                   reorder_stats if use_live else {})
+                                   reorder_stats if use_live else {}, limit)
         rows = []
         for (pharmacy, generic), stats in reorder_stats.items():
             if pharmacy != pharmacy_id or generic in excluded:
@@ -194,13 +196,14 @@ class ReorderRecommender:
                          "overdue_days": max(0, (date - due_date).days),
                          "is_mandatory": True})
         rows.sort(key=lambda row: (-row["reorder_score"], row["due_date"], row["generic_id"]))
-        return rows[:MAX_REORDER_REMINDERS]
+        return rows[:limit]
 
     # Reminders from the purchase model's predictions. live_stats (the live
     # reorder statistics, empty for historical calls) drops a generic the
     # pharmacy bought again after the prediction date and that is not due
     # again yet, so a new purchase clears its reminder without retraining.
-    def _predicted(self, pharmacy_id, date, excluded, scores, live_stats):
+    def _predicted(self, pharmacy_id, date, excluded, scores, live_stats, limit=None):
+        limit = MAX_REORDER_REMINDERS if limit is None else limit
         rows = []
         for item in scores.generics(pharmacy_id, excluded, own_only=True,
                                     min_probability=REORDER_MIN_PROBABILITY):
@@ -229,6 +232,6 @@ class ReorderRecommender:
                          "regularity_score": regularity,
                          "overdue_days": max(0, (date - due_date).days) if due_date is not None else 0,
                          "is_mandatory": True})
-            if len(rows) >= MAX_REORDER_REMINDERS:
+            if len(rows) >= limit:
                 break
         return rows

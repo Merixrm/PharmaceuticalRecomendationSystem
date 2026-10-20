@@ -3,7 +3,7 @@ import { RotateCw, Clock, Calendar, Check, AlertCircle, Replace } from "lucide-r
 import { cn } from "@/lib/utils";
 import ProductImage from "@/components/ProductImage";
 import QuantitySelector from "@/components/QuantitySelector";
-import { formatDate, formatPrice, toFa } from "@/lib/format";
+import { formatDate, formatInterval, formatPrice, toFa } from "@/lib/format";
 import { useCart } from "@/lib/cart-context";
 
 // A due reorder reminder from the API (type "reorder").
@@ -15,8 +15,8 @@ export default function ReorderCard({ reminder }) {
   const overdue = reminder.overdueDays > 0;
   const note = overdue
     ? `زمان سفارش مجدد این قلم ${toFa(reminder.overdueDays)} روز پیش بوده است`
-    : reminder.intervalDays
-      ? `این گروه دارویی معمولاً هر ${toFa(reminder.intervalDays)} روز یک‌بار سفارش داده می‌شود`
+    : formatInterval(reminder.intervalDays)
+      ? `این گروه دارویی معمولاً هر ${formatInterval(reminder.intervalDays)} یک‌بار سفارش داده می‌شود`
       : "به احتمال زیاد این قلم را در یک ماه آینده دوباره سفارش می‌دهید";
 
   return (

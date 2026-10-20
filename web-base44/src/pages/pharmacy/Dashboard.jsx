@@ -136,11 +136,11 @@ export default function Dashboard() {
                 <div key={t.genericId} className="rounded-2xl border border-border bg-card p-4 shadow-soft">
                   <div className="flex items-center gap-2 text-primary">
                     <TrendingUp className="h-4 w-4" />
-                    <span className="text-xs font-semibold">{toFa(t.percent)}٪ داروخانه‌های نزدیک خریده‌اند</span>
+                    <span className="text-xs font-semibold">در {toFa(t.orderPercent)}٪ سفارش‌های منطقه</span>
                   </div>
                   <p className="mt-2 line-clamp-1 text-sm text-foreground">{t.product.name}</p>
                   <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
-                    <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${t.percent}%` }} />
+                    <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${t.barPercent}%` }} />
                   </div>
                 </div>
               ))}

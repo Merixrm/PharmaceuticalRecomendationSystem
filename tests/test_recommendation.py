@@ -248,6 +248,17 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual((substitute['selected_product_id'], substitute['usual_product_id']), (2, 1))
         self.assertIsNone(ranker.select_usual_product(25, 'G')['usual_product_id'])
 
+    # Each further item of a category counts decay times less, so a slightly
+    # weaker item of another category moves up; decay 1 keeps the order.
+    def test_diversify(self):
+        from homepage import diversify
+        rows = [{"generic_id": g, "generic_score": s, "cat": c} for g, s, c in
+                (("a", 1.0, "X"), ("b", 0.9, "X"), ("c", 0.85, "X"), ("d", 0.8, "Y"))]
+        category = lambda row: row["cat"]
+        self.assertEqual([r["generic_id"] for r in diversify(rows, category, 1.0, 4)], ["a", "b", "c", "d"])
+        self.assertEqual([r["generic_id"] for r in diversify(rows, category, 0.8, 4)], ["a", "d", "b", "c"])
+        self.assertEqual(len(diversify(rows, category, 0.8, 2)), 2)
+
     # Verify reorder peaks then decays and drops from candidates.
     def test_reorder_peaks_then_decays_and_drops_from_candidates(self):
         start = pd.Timestamp("2025-01-01")

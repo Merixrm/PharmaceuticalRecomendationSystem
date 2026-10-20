@@ -137,14 +137,19 @@ def create_app(service_factory=RecommendationService.build, background=True):
         return pharmacy_service(pharmacy_id).history(pharmacy_id, limit, offset)
 
     @router.get("/pharmacies/{pharmacy_id}/nearby-trends")
-    def nearby_trends(pharmacy_id: int, top_n: int = Query(10, ge=1, le=50)):
-        return pharmacy_service(pharmacy_id).nearby_trends(pharmacy_id, top_n)
+    def nearby_trends(pharmacy_id: int, top_n: int = Query(10, ge=1, le=50),
+                      scope: str = Query("all", pattern="^(all|bought|not_bought)$")):
+        return pharmacy_service(pharmacy_id).nearby_trends(pharmacy_id, top_n, scope)
 
     # pharmacy_id, when given, shows the stock of that pharmacy's serving warehouse.
     @router.get("/products")
     def products(query: str = "", limit: int = Query(24, ge=1, le=200), offset: int = Query(0, ge=0),
-                 pharmacy_id: int | None = None):
-        return service().products(query, limit, offset, pharmacy_id)
+                 pharmacy_id: int | None = None, category: str | None = None):
+        return service().products(query, limit, offset, pharmacy_id, category)
+
+    @router.get("/categories")
+    def categories():
+        return service().categories()
 
     @router.get("/products/{product_id}")
     def product(product_id: int, pharmacy_id: int | None = None):

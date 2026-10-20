@@ -1,5 +1,5 @@
 import React from "react";
-import { ShieldCheck, Truck, HeartPulse, Users, Award, Headphones } from "lucide-react";
+import { ShieldCheck, Truck, HeartPulse, Headphones } from "lucide-react";
 import { Image } from "@/components/ui/image";
 import { HERO_IMAGE } from "@/data/assets";
 

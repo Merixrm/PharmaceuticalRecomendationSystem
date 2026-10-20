@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
-import { Search, ShoppingCart, Menu, X, ChevronDown, Heart } from "lucide-react";
+import { Search, ShoppingCart, Menu, X } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useCart } from "@/lib/cart-context";
 import { toFa } from "@/data/demoData";

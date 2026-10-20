@@ -199,7 +199,22 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(trends['items'])
         self.assertTrue(all(0 < item['percent'] <= 100 and item['product']['inStock']
                             for item in trends['items']))
-        self.assertIn({'name': 'قلبي و عروقي', 'percent': 67}, trends['categories'])
+        heart = next(c for c in trends['categories'] if c['name'] == 'قلبي و عروقي')
+        self.assertEqual((heart['percent'], heart['buyers']), (67, 2))
+        self.assertTrue(0 < heart['orderPercent'] <= 100)
+        shares = [item['orderPercent'] for item in trends['items']]
+        self.assertEqual(shares, sorted(shares, reverse=True))
+        self.assertEqual(trends['items'][0]['barPercent'], 100)
+        self.assertEqual(trends['activeNeighborCount'], 3)
+        self.assertTrue(all(item['buyers'] <= trends['activeNeighborCount'] for item in trends['items']))
+        bought = self.assertJson(self.service.nearby_trends(10, scope='bought'))
+        unbought = self.assertJson(self.service.nearby_trends(10, scope='not_bought'))
+        self.assertTrue(all(item['boughtBySelf'] for item in bought['items']))
+        self.assertTrue(all(not item['boughtBySelf'] for item in unbought['items']))
+        self.assertEqual(trends['counts']['all'],
+                         trends['counts']['bought'] + trends['counts']['not_bought'])
+        self.assertTrue(all('growthPercent' in item and 'yourOrderPercent' in item
+                            for item in trends['items']))
         lonely = self.service.nearby_trends(20)
         self.assertTrue(lonely['hidden'])
         self.assertEqual(lonely['items'], [])
@@ -208,6 +223,33 @@ class ServiceTests(unittest.TestCase):
         rules = self.assertJson(self.service.rules(limit=5))
         for rule in rules['items']:
             self.assertTrue(all(set(side) == {'id', 'name'} for side in rule['antecedents']))
+
+    # Products without a category get the broad one of their generic name, else "سایر".
+    def test_product_category(self):
+        from service import product_category
+        self.assertEqual(product_category('قلبي و عروقي', 'FOOD SUPPLEMENTS'), 'قلبي و عروقي')
+        self.assertEqual(product_category(None, "'FOODSUPPLEMENT"), 'مکمل غذایی')
+        self.assertEqual(product_category('  ', 'Food suplemant'), 'مکمل غذایی')
+        self.assertEqual(product_category(None, 'MEDICAL DEVICES'), 'تجهیزات پزشکی')
+        self.assertEqual(product_category(None, 'METFORMIN 500MG TAB'), 'سایر')
+
+    # The category filter keeps only that category; every product has one.
+    def test_category_filter(self):
+        categories = self.assertJson(self.service.categories())['items']
+        self.assertTrue(categories)
+        name = categories[0]['name']
+        filtered = self.service.products(category=name, limit=200)
+        self.assertEqual(filtered['total'], categories[0]['productCount'])
+        self.assertTrue(all(item['category'] == name for item in filtered['items']))
+        self.assertEqual(sum(c['productCount'] for c in categories), self.service.products(limit=1)['total'])
+
+    # The change of an area share against the window before: growth, new, unknown.
+    def test_trend_change(self):
+        from service import RecommendationService as S
+        self.assertEqual(S._trend_change(10, 100, 5, 100), {"growthPercent": 100, "isNew": False})
+        self.assertEqual(S._trend_change(10, 200, 5, 100), {"growthPercent": 0, "isNew": False})
+        self.assertEqual(S._trend_change(3, 100, 0, 100), {"growthPercent": None, "isNew": True})
+        self.assertEqual(S._trend_change(3, 100, 2, 0), {"growthPercent": None, "isNew": False})
 
     def test_missing_catalog_is_empty(self):
         self.assertEqual(load_catalog(Path(self.tmp.name) / 'absent.csv'), {})

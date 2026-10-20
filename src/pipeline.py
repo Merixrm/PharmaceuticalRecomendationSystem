@@ -183,29 +183,6 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
         generic_to_products, load_blocked_products(products_path))
 
     # ==========================================================
-    # 2b) Purchase model — trained on past snapshots of TRAIN only.
-    # Built before the association rules so that its training peak does not
-    # add to theirs (the API must fit in the server's memory).
-    # ==========================================================
-    purchase_scores = cooccurrence = None
-    if USE_PURCHASE_MODEL:
-        if verbose:
-            print("\n" + "=" * 90)
-            print("Purchase Model")
-            print("=" * 90)
-        last_train_date = train_data["CreateDate"].max()
-        purchase_model = PurchaseModel(train_data, last_train_date, product_to_generic)
-        if purchase_model.classifier is not None:
-            purchase_scores = PurchaseScores(purchase_model, train_data, last_train_date,
-                                             generic_to_products)
-            cooccurrence = CooccurrenceIndex(train_data)
-        del purchase_model
-        gc.collect()
-        if verbose:
-            print("  Trained." if purchase_scores is not None
-                  else "  Too little data; using the history-based engines.")
-
-    # ==========================================================
     # 3) EDA
     # ==========================================================
     if verbose:
@@ -286,6 +263,30 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
         print_neighbor_summary(neighbor_dict, neighbor_df)
 
     # ==========================================================
+    # 4b) Purchase model — trained on past snapshots of TRAIN only.
+    # Built before the association rules so that its training peak does not
+    # add to theirs (the API must fit in the server's memory).
+    # ==========================================================
+    purchase_scores = cooccurrence = None
+    if USE_PURCHASE_MODEL:
+        if verbose:
+            print("\n" + "=" * 90)
+            print("Purchase Model")
+            print("=" * 90)
+        last_train_date = train_data["CreateDate"].max()
+        purchase_model = PurchaseModel(train_data, last_train_date, product_to_generic,
+                                       neighbor_dict=neighbor_dict)
+        if purchase_model.classifier is not None:
+            purchase_scores = PurchaseScores(purchase_model, train_data, last_train_date,
+                                             generic_to_products)
+            cooccurrence = CooccurrenceIndex(train_data)
+        del purchase_model
+        gc.collect()
+        if verbose:
+            print("  Trained." if purchase_scores is not None
+                  else "  Too little data; using the history-based engines.")
+
+    # ==========================================================
     # 5) Baskets
     # ==========================================================
     if verbose:
@@ -354,7 +355,7 @@ def build_pipeline(verbose=True, *, holdout=False, customers_path=CUSTOMERS_CSV,
     )
     ctx.live_reorder_history = LiveReorderHistory(sales_path, product_to_generic)
 
-    # The purchase model and co-occurrence index (step 2b) rank the engines.
+    # The purchase model and co-occurrence index (step 4b) rank the engines.
     ctx.purchase_scores = purchase_scores
     ctx.cooccurrence = cooccurrence
     recommender = CrossSellingRecommender(ctx)

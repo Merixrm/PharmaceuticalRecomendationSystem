@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import PharmacyCard from "@/components/public/PharmacyCard";
-import { Search, MapPin } from "lucide-react";
+import { Search } from "lucide-react";
 import { pharmacies, toFa } from "@/data/demoData";
 
 export default function Pharmacies() {

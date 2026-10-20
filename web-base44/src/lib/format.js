@@ -32,3 +32,15 @@ export function formatDate(iso) {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date);
 }
+
+// A purchase interval in days as people say it: whole days under 10 days,
+// rounded to 5 days under 45 days (28.5 -> "۳۰ روز"), else in months
+// (142 -> "۵ ماه"). Returns null when the interval is unknown.
+export function formatInterval(days) {
+  const value = Number(days);
+  if (days === null || days === undefined || !Number.isFinite(value) || value <= 0) return null;
+  if (value < 10) return `${toFa(Math.max(1, Math.round(value)))} روز`;
+  if (value < 45) return `${toFa(Math.round(value / 5) * 5)} روز`;
+  const months = Math.round(value / 30);
+  return months === 12 ? "سال" : `${toFa(months)} ماه`;
+}
