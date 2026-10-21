@@ -1,8 +1,8 @@
 # ======================================================================
 # Recommendation API (api.py) - production image
 #
-# The model is built from Data/ when the container starts (about two
-# minutes and ~5 GB of RAM on the full data). Data/ is NOT copied into
+# The model is built from Data/ when the container starts (about four
+# minutes and up to ~5 GB of RAM on the full data). Data/ is NOT copied into
 # the image: it is confidential and is mounted as a volume by
 # docker-compose.yml. See .dockerignore, which only lets the code in.
 # ======================================================================
@@ -25,7 +25,7 @@ COPY src ./src
 EXPOSE 8000
 
 # Healthy only once the model is loaded; the long start period covers the build.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=600s --retries=3 \
     CMD python -c "import json, sys, urllib.request; sys.exit(json.load(urllib.request.urlopen('http://127.0.0.1:8000/rec-api/health'))['status'] != 'ready')"
 
 # One worker: each worker would hold its own copy of the model in memory.
