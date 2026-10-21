@@ -18,7 +18,12 @@ WORKDIR /app
 # Install exact dependency versions first so this layer is cached
 # until package.json or package-lock.json change.
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Retry dropped downloads patiently, and keep the npm cache between builds
+# (BuildKit cache mount), so a retry after a network failure does not
+# download every package again.
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --fetch-retries=6 \
+        --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
 
 COPY . .
 RUN npm run build

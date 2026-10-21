@@ -11,6 +11,9 @@
 # 2. Runs the incremental export (src/db_export.py --incremental): read-only
 #    queries; only the last EXPORT_OVERLAP_DAYS of sales and orders are read
 #    again. It also regroups the products and rewrites the review list.
+#    With REFRESH_EXPORT_COMMAND set (on a Docker server:
+#    "docker compose run --rm refresh"), that command runs the export instead
+#    of the local Python.
 # 3. Restarts the API with REFRESH_RESTART_COMMAND from .env (default
 #    "docker compose restart api"), so the model is rebuilt on the new data.
 #
@@ -44,6 +47,7 @@ db_host=$(setting DB_HOST 127.0.0.1)
 db_port=$(setting DB_PORT 6033)
 tunnel=$(setting DB_SSH_TUNNEL "")
 restart=$(setting REFRESH_RESTART_COMMAND "docker compose restart api")
+export_command=$(setting REFRESH_EXPORT_COMMAND "")
 python=$(setting REFRESH_PYTHON "")
 if [[ -z "$python" ]]; then
     if [[ -x myenv/bin/python ]]; then python=myenv/bin/python; else python=python3; fi
@@ -80,8 +84,12 @@ if ! port_open "$db_host" "$db_port"; then
 fi
 
 log "Exporting the data (read-only) ..."
-MPLBACKEND=Agg "$python" src/db_export.py --incremental
-MPLBACKEND=Agg "$python" src/db_export.py --review
+if [[ -n "$export_command" ]]; then
+    bash -c "$export_command"
+else
+    MPLBACKEND=Agg "$python" src/db_export.py --incremental
+    MPLBACKEND=Agg "$python" src/db_export.py --review
+fi
 
 log "Restarting the API: $restart"
 bash -c "$restart"

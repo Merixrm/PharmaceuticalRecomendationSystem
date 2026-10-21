@@ -5,6 +5,10 @@
 #   api - the Python recommendation engine (api.py), reads ./Data
 #   web - the website (web-base44), served by nginx; it forwards
 #         /rec-api/ requests to the api service
+# and one tool, run on demand (profile "tools"):
+#   refresh - the read-only incremental export from the sales database into
+#             ./Data, with the api image (see scripts/refresh_data.sh):
+#             docker compose run --rm refresh
 #
 # On the build machine (after changing the code and IMAGE_TAG):
 #   docker compose build && docker compose push
@@ -32,6 +36,21 @@ services:
     expose:
       - "8000"
     restart: unless-stopped
+
+  # Read-only export from the sales database into ./Data (never started by
+  # "docker compose up"). Host networking reaches the SSH tunnel that
+  # scripts/refresh_data.sh opens on the host's 127.0.0.1; .env holds the
+  # DB_* settings and generic_overrides.csv the checked generic corrections.
+  refresh:
+    image: cr.samiansoft.com/pharmacuticalrs-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
+    pull_policy: missing
+    profiles: ["tools"]
+    network_mode: host
+    volumes:
+      - ./Data:/app/Data
+      - ./.env:/app/.env:ro
+      - ./generic_overrides.csv:/app/generic_overrides.csv:ro
+    command: ["sh", "-c", "python src/db_export.py --incremental && python src/db_export.py --review"]
 
   web:
     build: ./web-base44

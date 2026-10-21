@@ -95,8 +95,8 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 Clone the repository:
 
 ```bash
-git clone https://github.com/Merixrm/PharmaceuticalRecomendationSystem.git
-cd PharmaceuticalRecomendationSystem
+git clone https://git.samiansoft.com/mvp/pharmaceuticalrecomendationsystem.git
+cd pharmaceuticalrecomendationsystem
 ```
 
 Then create the virtual environment from the project root (the directory containing `main.py`).
@@ -520,7 +520,7 @@ Both images are built on one machine, pushed to the registry and pulled on the s
 | [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
 
-The server needs **about 6 GB of free RAM** for the API (8 GB or more in total), and the exported data files in `Data/` next to `docker-compose.yml` (see [Export the data from the database](#export-the-data-from-the-database)). The containers never connect to the database.
+The server needs **about 6 GB of free RAM** for the API (8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
 
 ### Settings (`.env`)
 
@@ -532,7 +532,7 @@ cp .env.example .env    # then edit the values
 
 | Variable in `.env` | Example | Meaning |
 | --- | --- | --- |
-| `IMAGE_TAG` | `1.0.0` | Version of the image to build, push and run. Required. Use a new value for every build that changes the website |
+| `IMAGE_TAG` | `1.1.0` | Version of the image to build, push and run. Required. Use a new value for every build that changes the website |
 | `WEB_PORT` | `80` | Host port the website is published on |
 
 Both machines must be logged in to the registry:
@@ -559,18 +559,28 @@ To check the images locally before pushing, run `docker compose up -d` and open 
 The server needs `docker-compose.yml`, `.env` and the data files. Cloning the repository is the simplest way to get the first two:
 
 ```bash
-git clone https://github.com/Merixrm/PharmaceuticalRecomendationSystem.git
-cd PharmaceuticalRecomendationSystem
+git clone https://git.samiansoft.com/mvp/pharmaceuticalrecomendationsystem.git
+cd pharmaceuticalrecomendationsystem
 cp .env.example .env         # set IMAGE_TAG to the pushed version, and WEB_PORT
-# copy the files exported by src/db_export.py into Data/
+scripts/refresh_data.sh      # first export into Data/ (see "Keep the data current on the server")
 docker compose up -d         # pulls the images and starts the API and the website
-docker compose ps            # web becomes "healthy" in ~30 s, api in ~3 minutes
+docker compose ps            # web becomes "healthy" in ~30 s, api in ~5 minutes
 sudo systemctl enable docker # start Docker, and so the services, after a reboot
 ```
 
 Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server has a firewall, allow that port, for example `sudo ufw allow 80/tcp`. With `restart: unless-stopped`, the website restarts after a crash or a reboot, unless it was stopped with `docker compose stop` or `docker compose down`.
 
 If the image can't be pulled (for example because the server isn't logged in to the registry), Compose builds it from `web-base44/` instead. That build needs Docker Hub and npm access.
+
+### Keep the data current on the server
+
+The server fills and refreshes `Data/` itself; nothing has to be copied by hand.
+
+1. Put `.env` (with the `DB_*` settings) and [`generic_overrides.csv`](generic_overrides.csv) next to `docker-compose.yml` (a clone has the second).
+2. If the database is reached through the SSH tunnel, set up key-based login on the server and set `DB_SSH_TUNNEL` (see [Refresh the data automatically](#refresh-the-data-automatically)); if the server reaches the database directly, set `DB_HOST` and `DB_PORT` to it instead.
+3. In `.env` set `REFRESH_EXPORT_COMMAND=docker compose run --rm refresh` (the export runs in the API image, so the server needs no Python) and leave `REFRESH_RESTART_COMMAND` at its default, `docker compose restart api`.
+4. Run `scripts/refresh_data.sh` once: without earlier files it exports everything (a few minutes), later runs only the last 30 days. Then `docker compose up -d`.
+5. Schedule it nightly with cron, as in [Refresh the data automatically](#refresh-the-data-automatically).
 
 ### Updating and stopping
 
