@@ -5,7 +5,7 @@ import NodeDetailPanel from "@/components/knowledge-graph/NodeDetailPanel";
 import RuleDetailPanel from "@/components/knowledge-graph/RuleDetailPanel";
 import { stats, RELATIONSHIP_TYPES } from "@/data/pharmaGraphData";
 import { associationRules, filterRules } from "@/data/associationRules";
-import { toFa } from "@/data/demoData";
+import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const TYPE_LABELS = {

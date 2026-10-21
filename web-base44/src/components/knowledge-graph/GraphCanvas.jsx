@@ -4,7 +4,7 @@ import {
   nodes, relationships, nodeById, buildLayout, getNodeInfo,
 } from "@/data/pharmaGraphData";
 import { associationRules, filterRules, rulesInvolvingProduct, ruleMetrics, productLabel } from "@/data/associationRules";
-import { toFa } from "@/data/demoData";
+import { toFa } from "@/lib/format";
 import RuleOverlay from "@/components/knowledge-graph/RuleOverlay";
 
 const NODE_R = { category: 30, class: 20, generic: 11, product: 6 };

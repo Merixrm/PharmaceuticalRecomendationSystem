@@ -75,7 +75,6 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 │   ├── test_name_check.py         # Tests of the misgrouped-product check
 │   └── test_service.py            # Tests of the web service and the API
 ├── Data/
-│   ├── fake_generic_mapping.json  # Old synthetic generic groups (tracked, no longer used)
 │   ├── generic_mapping.json       # Real generic groups, written by db_export.py (not in Git)
 │   ├── generic_review.csv         # Products to check, written by db_export.py --review (not in Git)
 │   ├── Customers.csv              # Written by db_export.py (private, not in Git)

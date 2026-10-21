@@ -1,7 +1,7 @@
 import React from "react";
 import { Minus, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { toFa } from "@/data/demoData";
+import { toFa } from "@/lib/format";
 
 export default function QuantitySelector({ value, onChange, size = "md", min = 1, max = 999 }) {
   const sizes = { sm: "h-8 w-8", md: "h-9 w-9", lg: "h-10 w-10" };
