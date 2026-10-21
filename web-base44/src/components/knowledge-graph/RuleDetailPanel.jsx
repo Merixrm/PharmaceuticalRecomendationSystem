@@ -1,7 +1,7 @@
 import React from "react";
 import { X, ArrowLeftRight, Percent, TrendingUp, Layers, Boxes } from "lucide-react";
 import { ruleMetrics, productLabel } from "@/data/associationRules";
-import { toFa } from "@/data/demoData";
+import { toFa } from "@/lib/format";
 
 function Metric({ icon: Icon, label, value, color }) {
   return (

@@ -79,13 +79,10 @@ web-base44/
     ├── index.css              # Global styles and theme variables
     ├── api/base44Client.js    # Base44 SDK client
     ├── lib/                   # Auth context, cart context, app params, helpers
-    ├── hooks/                 # Reusable React hooks
-    ├── utils/                 # Small utilities
-    ├── data/                  # Static demo data (see "Demo Data")
+    ├── data/                  # Knowledge-graph demo data (see "Demo Data")
     ├── components/
     │   ├── pharmacy/          # Pharmacy layout, suggestion and reorder cards, graphs
     │   ├── knowledge-graph/   # Knowledge-graph canvas and detail panels
-    │   ├── public/            # Public-site layout components
     │   └── ui/                # shadcn/ui components
     └── pages/
         ├── pharmacy/          # Pharmacy pages listed in "Features"
@@ -198,15 +195,12 @@ This repo syncs to Base44 through Git, so publish from the dashboard rather than
 
 ## Demo Data
 
-All content shown in the app comes from these files:
+The pharmacy pages show real data from the recommendation API (`/rec-api`). Only the knowledge-graph page still shows demo data, from these files:
 
 | File | Contents |
 | --- | --- |
-| [`src/data/demoData.js`](src/data/demoData.js) | Categories, generics, products, the demo pharmacy, suggestions, reorder reminders, purchase history and nearby trends |
 | [`src/data/pharmaGraphData.js`](src/data/pharmaGraphData.js) | Knowledge graph: Category → Generic drug → Commercial product |
-| [`src/data/genericGraphData.js`](src/data/genericGraphData.js) | Category → Generic cluster graph |
 | [`src/data/associationRules.js`](src/data/associationRules.js) | Association rules (antecedents → consequents with support, confidence and lift) over knowledge-graph products |
-| [`src/data/assets.js`](src/data/assets.js) | URLs of hero and campaign images |
 
 To show different content, edit these files; no backend changes are needed. The fields of the association rules match the output of the Python engine's FP-Growth step (`support`, `confidence`, `lift`), so real rules exported from it can be shown in the same format.
 

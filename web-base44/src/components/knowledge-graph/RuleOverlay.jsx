@@ -1,6 +1,6 @@
 import React from "react";
 import { RULE_NODE_COLOR, RULE_ANTCEDENT_COLOR, RULE_CONSEQUENT_COLOR } from "@/data/associationRules";
-import { toFa } from "@/data/demoData";
+import { toFa } from "@/lib/format";
 
 const RULE_R = 10;
 
