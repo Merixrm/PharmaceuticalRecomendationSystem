@@ -80,7 +80,7 @@ def build_service(root):
         customers_path=root / 'customers.csv', sales_path=root / 'sales.csv',
         mapping_path=root / 'mapping.json', products_path=root / 'products.csv',
         stock_path=root / 'stock.csv', pharmacies_path=root / 'pharmacies.csv',
-        orders_path=root / 'orders.csv')
+        orders_path=root / 'orders.csv', feedback_path=root / 'feedback.sqlite')
 
 
 # Verify the JSON views produced for each page of the website.
@@ -159,27 +159,50 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(items[0]['overdueDays'], 1)
         regular = [item for item in items if item['type'] == 'regular']
         self.assertEqual([item['rank'] for item in regular], list(range(len(regular))))
+        for item in items:
+            self.assertTrue(item['reasons'])
+            self.assertEqual(len(item['reasonTexts']), len(item['reasons']))
+            self.assertTrue(all(0 <= d['percent'] <= 100 and d['text'] for d in item['reasonDetails']))
         for item in regular:
             self.assertEqual(item['level'], 'top')
-            self.assertTrue(item['reasons'])
-            self.assertTrue(all(0 <= v <= 100 for v in item['factors'].values()))
+            self.assertNotIn('cycle', item['reasons'])   # cycles are on the reorder page only
 
     def test_reorders_match_suggestion_reminders(self):
         reorders = self.assertJson(self.service.reorders(10))['items']
-        self.assertEqual([r['genericId'] for r in reorders],
-                         [s['genericId'] for s in self.service.suggestions(10)['items']
-                          if s['type'] == 'reorder'])
+        # The page holds the homepage's reminders, and possibly more.
+        self.assertLessEqual({s['productId'] for s in self.service.suggestions(10)['items']
+                              if s['type'] == 'reorder'}, {r['productId'] for r in reorders})
         self.assertTrue(all(r['type'] == 'reorder' and r['dueDate'] for r in reorders))
+        due = [r['daysUntilDue'] for r in reorders]
+        self.assertEqual(due, sorted(due))   # one list, the longest overdue first
 
-    def test_cross_sell_excludes_basket_generics_and_assigns_sections(self):
-        basket_generic = self.service.product_view(4)['genericId']
+    def test_cross_sell_excludes_basket_products_and_assigns_sections(self):
         items = self.assertJson(self.service.cross_sell(11, [4], top_n=10))['items']
         self.assertTrue(items)
-        self.assertNotIn(basket_generic, [item['genericId'] for item in items])
+        self.assertNotIn(4, [item['productId'] for item in items])
         for item in items:
             self.assertIn(item['section'], {'reorder', 'association', 'history', 'nearby'})
-            if item['type'] == 'regular' and item['genericScores']['rule'] > 0:
+            self.assertTrue(item['reasonTexts'])
+            if item['type'] == 'regular' and item['reasons'][0] in ('basket', 'rules'):
                 self.assertEqual(item['section'], 'association')
+
+    # A disliked product leaves every list until the vote is cleared; votes
+    # are shown on the suggestions.
+    def test_disliked_products_are_not_suggested(self):
+        product = next(i['productId'] for i in self.service.suggestions(10)['items'])
+        self.service.record_events(10, [{'event': 'dislike', 'product_id': product, 'page': 'suggestions'}])
+        try:
+            self.assertEqual(self.service.votes(10)['items'], {str(product): 'dislike'})
+            for items in (self.service.suggestions(10)['items'], self.service.reorders(10)['items'],
+                          self.service.cross_sell(10, [2])['items']):
+                self.assertNotIn(product, [i['productId'] for i in items])
+        finally:
+            self.service.record_events(10, [{'event': 'clear', 'product_id': product}])
+        self.assertIn(product, [i['productId'] for i in self.service.suggestions(10)['items']])
+        self.service.record_events(10, [{'event': 'like', 'product_id': product}])
+        liked = [i for i in self.service.suggestions(10)['items'] if i['productId'] == product]
+        self.assertEqual(liked[0]['vote'], 'like')
+        self.service.record_events(10, [{'event': 'clear', 'product_id': product}])
 
     def test_history_uses_exported_orders(self):
         history = self.assertJson(self.service.history(10, limit=3))
@@ -283,6 +306,13 @@ class ApiTests(unittest.TestCase):
         response = self.client.post('/rec-api/pharmacies/11/cross-sell', json={'products': [4]})
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()['items'])
+        events = {'events': [{'type': 'impression', 'productId': 1, 'page': 'suggestions', 'rank': 0,
+                              'reasons': ['frequency']}, {'type': 'add_to_cart', 'productId': 1}]}
+        response = self.client.post('/rec-api/pharmacies/11/events', json=events)
+        self.assertEqual(response.json(), {'stored': 2})
+        self.assertEqual(self.client.get('/rec-api/pharmacies/11/votes').json(), {'items': {}})
+        bad = {'events': [{'type': 'purchase', 'productId': 1}]}
+        self.assertEqual(self.client.post('/rec-api/pharmacies/11/events', json=bad).status_code, 422)
 
     def test_unknown_ids_and_invalid_input(self):
         self.assertEqual(self.client.get('/rec-api/pharmacies/999/suggestions').status_code, 404)

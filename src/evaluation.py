@@ -1,59 +1,36 @@
-"""Explain recommendation sources and measure accuracy on future invoices."""
+"""Measure the engine on future invoices it has not seen (a time hold-out).
+
+The engine is trained on the invoices before the cutoff (TEMPORAL_SPLIT_RATIO
+of the date range) and judged on the later ones, against simple reference
+lists built from the same training data:
+
+- suggestions: each sampled pharmacy's first later invoice against its
+  homepage suggestions (without its cyclic products, as on the website),
+  against the most popular products ("popular") and the most popular
+  products without the pharmacy's cyclic ones ("popular_no_cyclic");
+- basket: half of a later invoice as the basket and the rest as targets,
+  against the most popular products not in the basket;
+- reorders: the share of the reorder page's products (reminders and those
+  coming up) bought within window_days of the cutoff;
+- system: the share of the suggestion cases where the reorder page or the
+  suggestions held a product of the invoice.
+
+Every metric has a "_ci" column, the half-width of its 95% interval, and
+"model minus reference" rows give paired differences: "better" is true only
+when the whole interval is above 0.
+
+Run from the project root:
+    ./myenv/bin/python src/evaluation.py --max-cases 2000
+"""
 
 import random
 
 import numpy as np
 import pandas as pd
 
+from config import REMINDER_MIN_PURCHASES
 
-# Build a consistently shaped explanation table, including when no results exist.
-def _source_table(recommendations, score_column, reason):
-    rows = [{"Consequent": generic, score_column: score, "Reason": reason}
-            for generic, score in recommendations]
-    return pd.DataFrame(rows, columns=["Consequent", score_column, "Reason"])
-
-
-# Explain returned global generics using their strongest matching rules.
-def evaluate_global(recommender, pharmacy_id, current_basket, top_n=5):
-    recommendations = recommender.global_recommend_products(current_basket, top_n)
-    best_rules = {}
-    for rule in recommender._iter_applicable_rules(current_basket):
-        for generic in rule["consequents"]:
-            previous = best_rules.get(generic)
-            if previous is None or recommender._global_score(rule) > recommender._global_score(previous):
-                best_rules[generic] = rule
-    rows = []
-    for generic, score in recommendations:
-        rule = best_rules[generic]
-        rows.append({"Consequent": generic, "Antecedent": sorted(rule["antecedents"]),
-                     "Support": rule["support"], "Confidence": rule["confidence"],
-                     "Lift": rule["lift"], "globalScore": score,
-                     "Reason": "قوی‌ترین قانون مرتبط"})
-    columns = ["Consequent", "Antecedent", "Support", "Confidence", "Lift", "globalScore", "Reason"]
-    return recommendations, pd.DataFrame(rows, columns=columns)
-
-
-# Explain top generic recommendations from the pharmacy's purchase history.
-def evaluate_self(recommender, pharmacy_id, current_basket, top_n=5):
-    recommendations = recommender.self_recommend_products(pharmacy_id, current_basket, top_n)
-    return recommendations, _source_table(recommendations, "Selfscore", "سابقه خرید خود داروخانه")
-
-
-# Explain top generic recommendations from nearby pharmacies' histories.
-def evaluate_neighbor(recommender, pharmacy_id, current_basket, top_n=5):
-    recommendations = recommender.neighbor_recommend_products(pharmacy_id, current_basket, top_n)
-    return recommendations, _source_table(recommendations, "NeighborScore", "سابقه خرید همسایه‌ها")
-
-
-# Show the ranked generic scores of each homepage source separately.
-def evaluate_homepage(homepage, pharmacy_id, top_n=10):
-    tables = {}
-    for name, scores in zip(("self", "neighbor", "global"), homepage.source_scores(pharmacy_id)):
-        ranked = sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:max(0, top_n)]
-        df = pd.DataFrame(ranked, columns=["Generic_ID", "Score"])
-        df.insert(0, "Rank", range(1, len(df) + 1))
-        tables[name] = df
-    return tables
+METRICS = ("precision_at_k", "recall_at_k", "hit_rate_at_k", "ndcg_at_k")
 
 
 # Compute product-level Precision, Recall, Hit Rate and NDCG at K; precision uses K slots.
@@ -69,61 +46,6 @@ def ranking_metrics(predicted, relevant, k):
             "recall_at_k": sum(hits) / len(relevant) if relevant else 0.0,
             "hit_rate_at_k": float(any(hits)),
             "ndcg_at_k": dcg / ideal if ideal else 0.0}
-
-
-# Build seeded held-out cases: masked future baskets and each pharmacy's first future invoice.
-def holdout_cases(artifacts, max_cases=None, seed=42):
-    if max_cases is not None and max_cases <= 0:
-        raise ValueError("max_cases must be positive.")
-    test = artifacts["test_data"]
-    if test.empty:
-        raise ValueError("No held-out invoices; build the pipeline with holdout=True.")
-    invoices = test.groupby("SalesOrders_ID").agg(
-        pharmacy=("MainAccount_ID", "first"),
-        date=("CreateDate", "min"),
-        products=("ProductMain_ID", lambda s: sorted(set(s))),
-    ).sort_values("date", kind="stable")
-    eligible_cross = invoices[invoices["products"].map(len).ge(2)]
-    eligible_home = invoices.drop_duplicates("pharmacy")
-    rng = random.Random(seed)
-    cases = []
-    eligible = {}
-    for task, task_cases in (("cross_selling", eligible_cross), ("homepage", eligible_home)):
-        eligible[task] = len(task_cases)
-        if max_cases is not None and len(task_cases) > max_cases:
-            task_cases = task_cases.sample(n=max_cases, random_state=seed).sort_values("date", kind="stable")
-        for invoice_id, case in task_cases.iterrows():
-            products = list(case["products"])
-            if task == "cross_selling":
-                rng.shuffle(products)
-                split = max(1, len(products) // 2)
-                visible, targets = products[:split], products[split:]
-            else:
-                visible, targets = [], products
-            cases.append({"task": task, "invoice_id": invoice_id, "pharmacy": case["pharmacy"],
-                          "date": case["date"], "visible": visible, "targets": targets})
-    return cases, {"eligible": eligible,
-                   "skipped_singletons": len(invoices) - len(eligible_cross)}
-
-
-# Return a case's displayed recommendations: cross-selling at the invoice date,
-# homepage at the training reference date (the model frozen at the end of training).
-def recommend_case(artifacts, case, top_n):
-    if case["task"] == "cross_selling":
-        return artifacts["recommender"].cross_selling_recommend_products(
-            case["pharmacy"], case["visible"], top_n, as_of_date=case["date"])
-    return artifacts["homepage"].homepage_recommend_products(
-        case["pharmacy"], top_n, as_of_date=artifacts["homepage"].ctx.reference_date)
-
-
-METRICS = ("precision_at_k", "recall_at_k", "hit_rate_at_k", "ndcg_at_k")
-BASELINES = ("global_popular", "pharmacy_top")
-
-
-# Average the ranking metrics of a set of case result rows.
-def mean_metrics(rows):
-    return {key: float(np.mean([r[key] for r in rows])) if rows else float("nan")
-            for key in METRICS}
 
 
 # Return the mean of the values and the half-width of its 95% confidence
@@ -145,165 +67,161 @@ def metric_summary(rows):
     return summary
 
 
-# Simple reference recommenders built from the same training data as the model,
-# limited to the products the model may recommend:
-#   global_popular - the products in the most training invoices;
-#   pharmacy_top   - the pharmacy's own most-bought products, then global_popular.
-# A model that can't beat them adds nothing over a static list.
-class Baselines:
-    # Count training invoices per product, overall and per pharmacy.
-    def __init__(self, ctx):
-        allowed = {p for products in ctx.product_graph_ranker.generic_to_products.values()
-                   for p in products}
-        lines = ctx.train_data.drop_duplicates(["SalesOrders_ID", "ProductMain_ID"])
+# Build seeded held-out cases from the test invoices: "basket" cases (an
+# invoice of 2+ products split at random into a visible basket and targets)
+# and "suggestions" cases (each pharmacy's first test invoice), at most
+# max_cases of each.
+def holdout_cases(test_data, max_cases=None, seed=42):
+    if max_cases is not None and max_cases <= 0:
+        raise ValueError("max_cases must be positive.")
+    if test_data.empty:
+        raise ValueError("No held-out invoices.")
+    invoices = test_data.groupby("SalesOrders_ID").agg(
+        pharmacy=("MainAccount_ID", "first"),
+        date=("CreateDate", "min"),
+        products=("ProductMain_ID", lambda s: sorted(set(s))),
+    ).sort_values("date", kind="stable")
+    rng = random.Random(seed)
+    cases = []
+    for task, task_cases in (("basket", invoices[invoices["products"].map(len).ge(2)]),
+                             ("suggestions", invoices.drop_duplicates("pharmacy"))):
+        if max_cases is not None and len(task_cases) > max_cases:
+            task_cases = task_cases.sample(n=max_cases, random_state=seed).sort_values("date", kind="stable")
+        for invoice_id, case in task_cases.iterrows():
+            products = list(case["products"])
+            if task == "basket":
+                rng.shuffle(products)
+                split = max(1, len(products) // 2)
+                visible, targets = products[:split], products[split:]
+            else:
+                visible, targets = [], products
+            cases.append({"task": task, "invoice_id": invoice_id, "pharmacy": case["pharmacy"],
+                          "date": case["date"], "visible": visible, "targets": targets})
+    return cases
+
+
+# Return the allowed products in the most training invoices, most first.
+def popular_products(train_data, allowed=None):
+    lines = train_data.drop_duplicates(["SalesOrders_ID", "ProductMain_ID"])
+    if allowed is not None:
         lines = lines[lines["ProductMain_ID"].isin(allowed)]
-        overall = lines.groupby("ProductMain_ID").size().reset_index(name="n")
-        self.popular = overall.sort_values(["n", "ProductMain_ID"], ascending=[False, True])[
-            "ProductMain_ID"].tolist()
-        own = lines.groupby(["MainAccount_ID", "ProductMain_ID"]).size().reset_index(name="n")
-        own = own.sort_values(["MainAccount_ID", "n", "ProductMain_ID"], ascending=[True, False, True])
-        self.by_pharmacy = own.groupby("MainAccount_ID")["ProductMain_ID"].agg(list).to_dict()
-
-    # Return up to k products of a baseline that are not already in the basket.
-    def recommend(self, method, pharmacy, visible, k):
-        ranked = self.popular
-        if method == "pharmacy_top":
-            ranked = self.by_pharmacy.get(pharmacy, []) + self.popular
-        seen, result = set(visible), []
-        for product in ranked:
-            if len(result) >= k:
-                break
-            if product not in seen:
-                seen.add(product)
-                result.append(product)
-        return result
+    counts = lines.groupby("ProductMain_ID").size().reset_index(name="n")
+    return counts.sort_values(["n", "ProductMain_ID"], ascending=[False, True])["ProductMain_ID"].tolist()
 
 
-# Compare the model with each baseline on the same cases: the mean per-case
-# difference (model minus baseline) of hit rate and NDCG with its 95% interval.
-# An interval that includes 0 means no measurable difference.
-def compare(model_rows, baseline_rows):
-    rows = []
-    for task in ("cross_selling", "homepage"):
-        model = [r for r in model_rows if r["task"] == task]
-        for method in BASELINES:
-            base = {r["invoice_id"]: r for r in baseline_rows
-                    if r["task"] == task and r["method"] == method}
-            row = {"task": task, "baseline": method, "cases": len(model)}
-            for key in ("hit_rate_at_k", "ndcg_at_k"):
-                diff, ci = mean_ci([r[key] - base[r["invoice_id"]][key] for r in model])
-                row.update({f"{key}_diff": diff, f"{key}_diff_ci": ci,
-                            f"{key}_better": bool(diff - ci > 0) if ci == ci else False})
-            rows.append(row)
-    return pd.DataFrame(rows)
+# Return the products a pharmacy buys on a cycle (REMINDER_MIN_PURCHASES
+# purchase days), as the engine sees them.
+def cyclic_products(engine, pharmacy_id):
+    start, end = engine.by_pharmacy.get(pharmacy_id, (0, 0))
+    own = engine.features.iloc[start:end]
+    return set(own.index.get_level_values("ProductMain_ID")[own["days"].to_numpy() >= REMINDER_MIN_PURCHASES])
 
 
-# Evaluate a frozen model on masked future baskets and each pharmacy's first
-# future invoice. "summary" holds the model's metrics with 95% intervals;
-# with baselines=True, "baselines" holds the same metrics for the baselines on
-# the same cases and "comparison" the paired model-minus-baseline differences.
-def evaluate_holdout(artifacts, top_n=10, max_cases=None, seed=42, baselines=True):
-    if top_n <= 0 or (max_cases is not None and max_cases <= 0):
-        raise ValueError("top_n and max_cases must be positive.")
-    cases, info = holdout_cases(artifacts, max_cases, seed)
-    known = set(artifacts["product_to_generic"])
-    reference = Baselines(artifacts["recommender"].ctx) if baselines else None
-    rows, baseline_rows = [], []
+# Return the engine's reorder page at its reference date: reminders, then the
+# products coming up.
+def reorder_page(engine, pharmacy_id):
+    reminders = engine.reminders(pharmacy_id, as_of=engine.reference_date)
+    upcoming = engine.upcoming(pharmacy_id, as_of=engine.reference_date,
+                               exclude=[r["product_id"] for r in reminders])
+    return reminders + upcoming
+
+
+# Summarize case rows per method, and the paired difference of the model
+# against each reference method.
+def _tables(rows, model, references):
+    summary = pd.DataFrame([{"method": method, "cases": len(rows[method]), **metric_summary(rows[method])}
+                            for method in [model] + references])
+    differences = []
+    for method in references:
+        row = {"model minus": method}
+        for key in ("hit_rate_at_k", "ndcg_at_k"):
+            diff, ci = mean_ci([a[key] - b[key] for a, b in zip(rows[model], rows[method])])
+            row.update({f"{key}_diff": diff, f"{key}_diff_ci": ci,
+                        f"{key}_better": bool(diff - ci > 0) if ci == ci else False})
+        differences.append(row)
+    return summary, pd.DataFrame(differences)
+
+
+# Evaluate a ProductEngine trained on train_data on the later test_data.
+# Returns DataFrames: "suggestions", "suggestions_vs", "basket", "basket_vs"
+# and "reorders" (with the whole system's share in "system").
+def evaluate(engine, train_data, test_data, top_n=10, max_cases=None, window_days=30, seed=42):
+    reference = engine.reference_date
+    popular = popular_products(train_data, engine.allowed)
+    cases = holdout_cases(test_data, max_cases, seed)
+    suggestions = {"model": [], "popular": [], "popular_no_cyclic": []}
+    basket = {"model": [], "popular": []}
+    system = []
     for case in cases:
-        if reference is not None:
-            for method in BASELINES:
-                predicted = reference.recommend(method, case["pharmacy"], case["visible"], top_n)
-                baseline_rows.append({"task": case["task"], "method": method,
-                                      "invoice_id": case["invoice_id"],
-                                      **ranking_metrics(predicted, case["targets"], top_n)})
-        recommendations = recommend_case(artifacts, case, top_n)
-        # Fixed-K metrics cover the first K displayed entries; reminders may exceed K.
-        predicted = [r["selected_product_id"] for r in recommendations]
-        rows.append({"task": case["task"], "invoice_id": case["invoice_id"],
-                     "target_count": len(case["targets"]),
-                     "unknown_target_count": len(set(case["targets"]) - known),
-                     "recommendation_count": len(predicted),
-                     "reorder_count": sum(r["recommendation_type"] == "reorder" for r in recommendations),
-                     **ranking_metrics(predicted, case["targets"], top_n)})
-    summaries = []
-    for task in ("cross_selling", "homepage"):
-        task_rows = [r for r in rows if r["task"] == task]
-        summaries.append({"task": task, "k": top_n, "eligible_cases": info["eligible"][task],
-                          "evaluated_cases": len(task_rows),
-                          "skipped_singletons": info["skipped_singletons"] if task == "cross_selling" else 0,
-                          "displayed_reorders": sum(r["reorder_count"] for r in task_rows),
-                          "unknown_targets": sum(r["unknown_target_count"] for r in task_rows),
-                          **metric_summary(task_rows)})
-    result = {"summary": pd.DataFrame(summaries), "cases": pd.DataFrame(rows)}
-    if reference is not None:
-        result["baselines"] = pd.DataFrame([
-            {"task": task, "method": method, "evaluated_cases": len(subset),
-             **metric_summary(subset)}
-            for task in ("cross_selling", "homepage") for method in BASELINES
-            for subset in [[r for r in baseline_rows if r["task"] == task and r["method"] == method]]])
-        result["comparison"] = compare(rows, baseline_rows)
-    return result
-
-
-# Measure the reorder reminders shown at the end of training: the share that is
-# followed by a purchase of the generic within window_days. The baseline gives
-# each pharmacy the same number of its own most-bought generics instead, so it
-# shows whether the reminder timing adds anything. Seeded sample of pharmacies.
-def evaluate_reorders(artifacts, max_pharmacies=None, window_days=30, seed=42):
-    recommender = artifacts["recommender"]
-    ctx = recommender.ctx
-    start = pd.Timestamp(ctx.reference_date)
-    end = start + pd.Timedelta(days=window_days)
-    test = artifacts["test_data"]
-    window = test[(test["CreateDate"] > start) & (test["CreateDate"] <= end)]
-    bought = (window.assign(Generic_ID=window["ProductMain_ID"].map(artifacts["product_to_generic"]))
-              .groupby("MainAccount_ID")["Generic_ID"].agg(set).to_dict())
-    favorites = {}
-    for (pharmacy, generic), count in ctx.pharmacy_product_frequency.items():
-        favorites.setdefault(pharmacy, []).append((-count, str(generic), generic))
-    pharmacies = sorted(ctx.pharmacy_history)
-    if max_pharmacies is not None and len(pharmacies) > max_pharmacies:
-        pharmacies = sorted(random.Random(seed).sample(pharmacies, max_pharmacies))
-    hits = {"model": [], "pharmacy_top": []}
-    with_reminders = 0
-    for pharmacy in pharmacies:
-        reminders = [r["generic_id"] for r in recommender.reorder.recommend(pharmacy, start, live=False)]
-        if not reminders:
+        pharmacy, targets = case["pharmacy"], case["targets"]
+        if case["task"] == "basket":
+            rows = engine.cross_sell(pharmacy, case["visible"], top_n, as_of=reference)
+            seen = set(case["visible"])
+            basket["model"].append(ranking_metrics([r["product_id"] for r in rows], targets, top_n))
+            basket["popular"].append(ranking_metrics([p for p in popular if p not in seen][:top_n],
+                                                     targets, top_n))
             continue
-        with_reminders += 1
-        top = [g for *_, g in sorted(favorites.get(pharmacy, []))[:len(reminders)]]
-        later = bought.get(pharmacy, set())
-        hits["model"] += [g in later for g in reminders]
-        hits["pharmacy_top"] += [g in later for g in top]
-    rows = []
-    for method, values in hits.items():
-        share, ci = mean_ci(values)
-        rows.append({"method": method, "pharmacies": with_reminders, "reminders": len(values),
-                     "bought_within_window": share, "bought_within_window_ci": ci,
-                     "window_days": window_days,
-                     "window_complete": bool(not test.empty and test["CreateDate"].max() >= end)})
-    return pd.DataFrame(rows)
+        page = [r["product_id"] for r in reorder_page(engine, pharmacy)]
+        rows = engine.homepage(pharmacy, top_n, exclude=page, as_of=reference, without_cycle=True)
+        shown = [r["product_id"] for r in rows]
+        cyclic = cyclic_products(engine, pharmacy)
+        suggestions["model"].append(ranking_metrics(shown, targets, top_n))
+        suggestions["popular"].append(ranking_metrics(popular[:top_n], targets, top_n))
+        suggestions["popular_no_cyclic"].append(ranking_metrics(
+            [p for p in popular if p not in cyclic][:top_n], targets, top_n))
+        system.append(bool(set(targets) & (set(page) | set(shown))))
+
+    window = test_data[(test_data["CreateDate"] > reference)
+                       & (test_data["CreateDate"] <= reference + pd.Timedelta(days=window_days))]
+    bought = window.groupby("MainAccount_ID")["ProductMain_ID"].agg(set).to_dict()
+    pharmacies = sorted(engine.by_pharmacy)
+    if max_cases is not None and len(pharmacies) > max_cases:
+        pharmacies = sorted(random.Random(seed).sample(pharmacies, max_cases))
+    hits, listed = [], 0
+    for pharmacy in pharmacies:
+        page = reorder_page(engine, pharmacy)
+        listed += bool(page)
+        hits += [r["product_id"] in bought.get(pharmacy, ()) for r in page]
+    share, ci = mean_ci(hits)
+    system_share, system_ci = mean_ci(system)
+    result = {}
+    result["suggestions"], result["suggestions_vs"] = _tables(suggestions, "model", ["popular", "popular_no_cyclic"])
+    result["basket"], result["basket_vs"] = _tables(basket, "model", ["popular"])
+    result["reorders"] = pd.DataFrame([{
+        "pharmacies": len(pharmacies), "with_reorders": listed, "products": len(hits),
+        "bought_within_window": share, "bought_within_window_ci": ci, "window_days": window_days,
+        "window_complete": bool(test_data["CreateDate"].max() >= reference + pd.Timedelta(days=window_days)),
+        "system": system_share, "system_ci": system_ci}])
+    return result
 
 
 if __name__ == "__main__":
     import argparse
-    from pipeline import build_pipeline
+    import contextlib
+    import io
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    from config import PRODUCTS_CSV
+    from data_preparation import load_and_merge, temporal_split
+    from engine import ProductEngine
+    from geospatial import build_neighbor_dict, build_pharmacy_locations
+    from products import load_blocked_products
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--max-cases", type=int, default=None,
-                        help="Seeded sample size per task (and pharmacies for reminders); "
-                             "omitted means all eligible cases.")
+                        help="Seeded sample size per task (and of pharmacies for the reorder page); "
+                             "omitted means all.")
     parser.add_argument("--top-n", type=int, default=10)
-    parser.add_argument("--reorder-window", type=int, default=30,
-                        help="Days after the cutoff in which a reminded generic must be bought.")
+    parser.add_argument("--window", type=int, default=30,
+                        help="Days after the cutoff in which a reorder product must be bought.")
     args = parser.parse_args()
-    artifacts = build_pipeline(verbose=False, holdout=True)
-    result = evaluate_holdout(artifacts, args.top_n, args.max_cases)
+    with contextlib.redirect_stdout(io.StringIO()):
+        customers, _, _, merged = load_and_merge()
+        train, test, _ = temporal_split(merged)
+        neighbors = build_neighbor_dict(build_pharmacy_locations(customers))
+    allowed = set(merged["ProductMain_ID"].unique()) - load_blocked_products(PRODUCTS_CSV)
+    del merged
+    engine = ProductEngine(train, neighbors, allowed)
+    result = evaluate(engine, train, test, args.top_n, args.max_cases, args.window)
     with pd.option_context("display.width", 200, "display.precision", 4):
-        print("Model\n", result["summary"].to_string(index=False), sep="")
-        print("\nBaselines\n", result["baselines"].to_string(index=False), sep="")
-        print("\nModel minus baseline (better = whole 95% interval above 0)\n",
-              result["comparison"].to_string(index=False), sep="")
-        print(f"\nReorder reminders (bought within {args.reorder_window} days)\n",
-              evaluate_reorders(artifacts, args.max_cases, args.reorder_window).to_string(index=False),
-              sep="")
+        for name, table in result.items():
+            print(f"\n{name}\n{table.to_string(index=False)}")

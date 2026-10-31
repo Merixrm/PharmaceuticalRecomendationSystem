@@ -9,9 +9,12 @@ import { formatPrice, toFa } from "@/lib/format";
 import { usePharmacyId } from "@/lib/pharmacy-context";
 import { useCart } from "@/lib/cart-context";
 import { cn } from "@/lib/utils";
+import { logEvent, useImpressions } from "@/lib/feedback";
+import VoteButtons from "@/components/pharmacy/VoteButtons";
 
 function MiniSuggestion({ suggestion, onDismiss }) {
   const cart = useCart();
+  const { pharmacyId } = usePharmacyId();
   const { product } = suggestion;
   const inCart = cart.items.some((i) => i.productId === product.id);
   const lvl = suggestionLevels[suggestion.level] || suggestionLevels.recommended;
@@ -21,11 +24,15 @@ function MiniSuggestion({ suggestion, onDismiss }) {
       <div className="min-w-0 flex-1">
         <span className="rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ background: lvl.bg, color: lvl.color }}>{lvl.label}</span>
         <p className="mt-1 line-clamp-1 text-sm font-bold text-foreground">{product.name}</p>
-        <p className="text-[11px] text-muted-foreground">{suggestionReasons[suggestion.reasons[0]]}</p>
+        <p className="text-[11px] leading-5 text-muted-foreground">{suggestion.reasonTexts?.[0] ?? suggestionReasons[suggestion.reasons[0]]}</p>
+        <div className="mt-1"><VoteButtons suggestion={suggestion} page="new_order" size="sm" /></div>
       </div>
       <div className="flex flex-col items-center gap-1.5">
         <button
-          onClick={() => cart.addItem(product, 1)}
+          onClick={() => {
+            cart.addItem(product, 1);
+            logEvent(pharmacyId, suggestion, "add_to_cart", "new_order");
+          }}
           className={cn("flex h-9 w-9 items-center justify-center rounded-lg transition", inCart ? "bg-emerald-50 text-emerald-600" : "bg-primary text-primary-foreground hover:opacity-90")}
         >
           {inCart ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
@@ -65,6 +72,7 @@ export default function NewOrder() {
   // Suggestions are recomputed by the engine every time the basket changes.
   const crossSell = useCrossSell(pharmacyId, cart.items.map((i) => i.productId), 12);
   const visible = (crossSell.data?.items ?? []).filter((s) => !hidden.includes(s.id));
+  useImpressions(pharmacyId, visible, "new_order");
   const sections = crossSellSections
     .map((section) => ({ ...section, items: visible.filter((s) => s.section === section.key) }))
     .filter((section) => section.items.length > 0);

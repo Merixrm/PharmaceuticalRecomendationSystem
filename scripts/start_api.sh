@@ -20,6 +20,6 @@ done
 
 python=myenv/bin/python
 [[ -x "$python" ]] || python=python3
-MPLBACKEND=Agg setsid nohup "$python" -m uvicorn api:app --host 127.0.0.1 --port 8000 \
+setsid nohup "$python" -m uvicorn api:app --host 127.0.0.1 --port 8000 \
     > api.log 2>&1 < /dev/null &
 echo "API starting (log: api.log)."

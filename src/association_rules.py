@@ -25,13 +25,6 @@ def build_transaction_matrix(train_data, item_column="ProductMain_ID"):
     return transactions, basket_df
 
 
-# Display a small sample of transactions and their encoded matrix.
-def print_transaction_preview(transactions, basket_df):
-    print(basket_df.shape)
-    print("\nTransactions:\n", transactions[:10])
-    print("\nBasket DataFrame:\n", basket_df.head())
-
-
 # Find purchase item sets that meet the minimum support threshold.
 def mine_frequent_itemsets(basket_df, min_support=FP_MIN_SUPPORT):
     frequent_itemsets = fpgrowth(

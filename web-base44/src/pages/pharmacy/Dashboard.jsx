@@ -10,6 +10,7 @@ import { useHistory, useNearbyTrends, useReorders, useSuggestions } from "@/api/
 import { usePharmacyId } from "@/lib/pharmacy-context";
 import { useCart } from "@/lib/cart-context";
 import { faDigits, formatDate, formatPrice, toFa } from "@/lib/format";
+import { useImpressions } from "@/lib/feedback";
 
 export default function Dashboard() {
   const [detail, setDetail] = useState(null);
@@ -21,6 +22,7 @@ export default function Dashboard() {
   const trends = useNearbyTrends(pharmacyId, 3);
 
   const regular = suggestions.data?.items.filter((s) => s.type === "regular") ?? [];
+  useImpressions(pharmacyId, [...regular.slice(0, 3), ...(reorders.data?.items ?? []).slice(0, 2)], "dashboard");
   const statCards = [
     { key: "suggestions", label: "محصولات پیشنهادی", value: suggestions.data ? regular.length : null, icon: Sparkles, color: "#0d9488", to: "/suggestions" },
     { key: "reorder", label: "یادآوری سفارش مجدد", value: reorders.data?.items.length, icon: RotateCw, color: "#f59e0b", to: "/reorder" },
@@ -75,7 +77,7 @@ export default function Dashboard() {
           {() => (
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {regular.slice(0, 3).map((s) => (
-                <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} />
+                <SuggestionCard key={s.id} suggestion={s} onShowDetails={setDetail} page="dashboard" />
               ))}
             </div>
           )}
@@ -90,7 +92,7 @@ export default function Dashboard() {
             {(data) => (
               <div className="grid gap-3 sm:grid-cols-2">
                 {data.items.slice(0, 2).map((r) => (
-                  <ReorderCard key={r.id} reminder={r} />
+                  <ReorderCard key={r.id} reminder={r} page="dashboard" />
                 ))}
               </div>
             )}

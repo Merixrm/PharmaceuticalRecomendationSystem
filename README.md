@@ -1,13 +1,14 @@
 # Pharmacy Recommendation System
 
-A purchase recommendation engine for pharmacies that order from a pharmaceutical distributor. It learns from historical sales invoices and pharmacy locations and produces two kinds of recommendations:
+A purchase recommendation engine for pharmacies that order from a pharmaceutical distributor. It learns from historical sales invoices and pharmacy locations, works on **product IDs only** (no drug-specific grouping), so it fits any product catalog, and produces:
 
-- **Cross-selling:** complementary products for the pharmacy's current shopping basket.
-- **Homepage:** personalized product suggestions for a pharmacy's landing page.
+- **Homepage suggestions:** products the pharmacy is likely to want, apart from those it buys on a cycle of its own.
+- **Reorder list:** the products the pharmacy buys on a cycle that are due, overdue or due within two weeks.
+- **Basket suggestions:** products to add to the pharmacy's current order.
 
-Both outputs also include **reorder reminders**, which are generics the pharmacy is due to buy again based on its own reorder cycle.
+Every suggestion carries its **reasons** (the pharmacy's buying cycle, how often it buys the product, pharmacies with similar purchases, its buying persona, nearby pharmacies, popularity, season, the basket), each with its share of the score and the figures behind it, written as Persian sentences. Users can **like or dislike** a suggestion; a disliked product is not suggested again, and the votes and clicks are kept to train the model later.
 
-The repository also contains **`web-base44/`**, a separate web front-end that demonstrates the recommendations in a pharmacy ordering interface (see [Web Demo](#web-demo-web-base44)).
+The repository also contains **`web-base44/`**, the web front-end of the pharmacy ordering interface (see [Web Front-End](#web-front-end-web-base44)).
 
 ## Table of Contents
 
@@ -32,61 +33,50 @@ The repository also contains **`web-base44/`**, a separate web front-end that de
 
 | Component | Technique | Module |
 | --- | --- | --- |
-| Association rules | FP-Growth frequent itemsets filtered by confidence and lift | `src/association_rules.py` |
-| Basket co-occurrence | Smoothed share of invoices in which two generics were bought together; scores basket additions | `src/cooccurrence.py` |
-| Pharmacy history | Invoice frequency of each generic for the pharmacy | `src/cross_selling.py`, `src/homepage.py` |
-| Neighbor history | Purchases of pharmacies within 1 km (haversine BallTree) | `src/geospatial.py` |
-| Global popularity | Distinct-invoice purchase counts across all pharmacies | `src/homepage.py` |
-| Purchase model | Gradient-boosted classifier: probability that a pharmacy buys a product within 30 days; ranks reminders, homepage and cross-selling | `src/purchase_model.py` |
-| Reorder reminders | The pharmacy's own generics it will most likely buy soon (fallback: its median purchase gap per generic) | `src/temporal.py` |
-| Product selection | Picks one product per generic group from preference and popularity signals | `src/products.py` |
-| Evaluation | Precision, Recall, HitRate and NDCG at K on a chronological hold-out | `src/evaluation.py` |
+| Pharmacy profiles | Buying personas (NMF of the TF-IDF-weighted pharmacy-product matrix) and the 30 pharmacies with the most similar purchases (cosine) | `src/profiles.py` |
+| Purchase model | Candidates per pharmacy, features in reason groups, gradient-boosted classifier of a purchase within 30 days, trained on past snapshots | `src/ranker.py` |
+| Basket model | Product pairs bought together (smoothed confidence and lift), multi-item FP-Growth rules, and a gradient-boosted classifier over them and the pharmacy features | `src/basket.py` |
+| Engine | Trains both models, scores every candidate once, answers homepage, reorder and basket requests with reasons | `src/engine.py` |
+| Reasons | Each feature group's contribution: the drop in the predicted log-odds when the group is set to "no signal" | `src/ranker.py`, `src/engine.py` |
+| Feedback | Local log of impressions, clicks, additions to the order and like / dislike votes; dislikes hide products | `src/feedback.py` |
+| Evaluation | Precision, Recall, HitRate and NDCG at K on a chronological hold-out, against popular-product baselines, with 95% intervals | `src/evaluation.py` |
 
 ## Project Structure
 
 ```text
 .
-├── main.py                        # Entry point: builds the model and runs all demos
 ├── api.py                         # Web API for the website (FastAPI, under /rec-api)
 ├── Dockerfile.api                 # Docker image of the web API
 ├── requirements.txt               # Pinned Python dependencies
 ├── docker-compose.yml             # Docker: builds, pushes and runs the API and the website
 ├── .env.example                   # Template for the Docker Compose settings (.env)
 ├── generic_overrides.csv          # Hand-checked corrections of the database's generic groups
+├── scripts/                       # Start the API and website, refresh the data (cron)
 ├── src/
-│   ├── config.py                  # Data paths, thresholds, scoring weights, demo inputs
-│   ├── pipeline.py                # Model-building pipeline and shared RecommenderContext
-│   ├── data_preparation.py        # Loading, cleaning, temporal split, baskets, EDA
+│   ├── config.py                  # Data paths and all settings
+│   ├── data_preparation.py        # Loading, cleaning and the temporal split
 │   ├── geospatial.py              # Pharmacy locations and nearby-pharmacy lookup
-│   ├── association_rules.py       # FP-Growth mining and rule indexing
-│   ├── temporal.py                # Reorder statistics, live reorder cache, reminders
-│   ├── products.py                # Generic mapping loader and product selection
-│   ├── db_export.py               # Exports model and website data from the sales database
-│   ├── name_check.py              # Lists products whose name disagrees with their generic group
-│   ├── cross_selling.py           # Basket (cross-selling) recommender
-│   ├── homepage.py                # Homepage recommender
-│   ├── evaluation.py              # Source explanations and hold-out evaluation CLI
-│   ├── service.py                 # JSON views of the model and website data for the API
-│   └── tuning.py                  # Scoring-weight tuning CLI (validation/test pharmacies)
-├── tests/
-│   ├── test_recommendation.py     # Regression tests (use small in-memory fixtures)
-│   ├── test_tuning.py             # Tests of the weight tuning
-│   ├── test_db_export.py          # Tests of the export helpers
-│   ├── test_name_check.py         # Tests of the misgrouped-product check
-│   └── test_service.py            # Tests of the web service and the API
-├── Data/
-│   ├── generic_mapping.json       # Real generic groups, written by db_export.py (not in Git)
-│   ├── generic_review.csv         # Products to check, written by db_export.py --review (not in Git)
-│   ├── Customers.csv              # Written by db_export.py (private, not in Git)
-│   ├── SalesResult.csv            # Written by db_export.py (private, not in Git)
-│   └── Products.csv, Stock.csv, Pharmacies.csv, Orders.csv  # Website data (private, not in Git)
-└── web-base44/                    # Separate web front-end (Node.js / React), with its Dockerfile
+│   ├── profiles.py                # Pharmacy buying personas and similar pharmacies
+│   ├── ranker.py                  # Candidates, features and the purchase model with reasons
+│   ├── basket.py                  # Basket pairs, multi-item rules and the basket model
+│   ├── engine.py                  # The engine served to the website (homepage, reorders, basket)
+│   ├── feedback.py                # Local log of the website's events and like / dislike votes
+│   ├── site_data.py               # Sales, neighbors, generic groups and rules for the other pages
+│   ├── association_rules.py       # FP-Growth mining of the generic rules page
+│   ├── products.py                # Generic groups of the products, blocked products
+│   ├── service.py                 # JSON views of the engine and website data for the API
+│   ├── evaluation.py              # Hold-out evaluation CLI
+│   ├── db_export.py               # Exports the data from the sales database (read-only)
+│   └── name_check.py              # Lists products whose name disagrees with their generic group
+├── tests/                         # Unit tests on small generated data
+├── Data/                          # Exported data and the feedback log (private, not in Git)
+└── web-base44/                    # Web front-end (Node.js / React), with its Dockerfile
 ```
 
 ## Requirements
 
 - **Python 3.12**
-- The packages in [`requirements.txt`](requirements.txt): `pandas`, `numpy`, `matplotlib`, `scikit-learn` and `mlxtend`
+- The packages in [`requirements.txt`](requirements.txt): `pandas`, `numpy`, `scikit-learn`, `mlxtend`, and `fastapi` / `uvicorn` for the API
 - The private input files described in [Input Data](#input-data), exported from the sales database. Only needed to run the model or the evaluation; the tests don't use them.
 
 ## Installation
@@ -98,7 +88,7 @@ git clone https://git.samiansoft.com/mvp/pharmaceuticalrecomendationsystem.git
 cd pharmaceuticalrecomendationsystem
 ```
 
-Then create the virtual environment from the project root (the directory containing `main.py`).
+Then create the virtual environment from the project root (the directory containing `api.py`).
 
 **Linux / macOS**
 
@@ -154,7 +144,7 @@ Example rows:
 1002,140300947,31376,5,2024-03-02 09:00:00
 ```
 
-For the evaluation (`holdout=True`), sales must span more than one timestamp so they can be split by time.
+For the evaluation, sales must span more than one timestamp so they can be split by time.
 
 ### `Data/generic_mapping.json`
 
@@ -242,91 +232,31 @@ The database's generic codes contain data-entry errors: a product filed under an
 
 ## Usage
 
-### Run the application and recommendation demos
-
-```bash
-./myenv/bin/python main.py
-```
-
-This builds the model on all available invoices, prints exploratory data analysis and shows charts. It then prints example recommendations from the association rules, pharmacy history and neighbors, followed by the combined cross-selling and homepage outputs. If a chart window pauses execution, close it to continue.
-
-On a terminal or server without a graphical display (Linux/macOS), use:
-
-```bash
-MPLBACKEND=Agg ./myenv/bin/python main.py
-```
-
-To choose the pharmacy and basket used by the demos, set `DEMO_PHARMACY_ID` and `DEMO_BASKET` in `src/config.py`.
-
-### Run the recommendation quality evaluation
-
-Evaluate a reproducible random sample of up to 2000 eligible invoices per task, returning up to 10 recommendations per case (about the smallest sample that tells changes of a few points apart from noise):
-
-```bash
-./myenv/bin/python src/evaluation.py --max-cases 2000 --top-n 10
-```
-
-Evaluate all eligible cases (this may take longer):
-
-```bash
-./myenv/bin/python src/evaluation.py
-```
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--max-cases N` | all cases | Seeded sample size **per task** (and of pharmacies for the reminders); limits evaluation cases, not training data |
-| `--top-n K` | `10` | Number of regular recommendations requested and the K used by the metrics |
-| `--reorder-window D` | `30` | Days after the cutoff in which a reminded generic must be bought to count |
-| `--help` | | Show all options |
-
-The command builds a separate model with `build_pipeline(holdout=True)`, which trains only on the earlier invoices (see `TEMPORAL_SPLIT_RATIO`) and keeps the later ones as unseen test data. It then prints four tables:
-
-1. **Model**: held-out metrics for the `cross_selling` and `homepage` tasks. Each metric has a `_ci` column, the half-width of its 95% confidence interval (the true value is likely within metric ± ci).
-2. **Baselines**: the same metrics, on the same cases, for two simple reference lists built from the same training data: `global_popular` (the products in the most training invoices) and `pharmacy_top` (the pharmacy's own most-bought products, then `global_popular`).
-3. **Model minus baseline**: the paired per-case difference in hit rate and NDCG with its 95% interval. `*_better` is true only when the whole interval is above 0; an interval that includes 0 means no measurable difference. Judge every change to the model by this table.
-4. **Reorder reminders**: the share of the reminders shown at the cutoff that are followed by a purchase of the generic within `--reorder-window` days, against giving each pharmacy the same number of its own most-bought generics. `window_complete` is false when the test period ends before the window does.
-
-In code, `evaluate_holdout()` returns these as `summary`, `baselines` and `comparison` (plus the per-case `cases`), and `evaluate_reorders()` returns the reminder table.
-
-### Tune the scoring weights
-
-The blend weights in `src/config.py` (cross-selling, homepage and product selection) can be chosen from data instead of by hand:
-
-```bash
-./myenv/bin/python src/tuning.py --max-cases 1000 --step 0.1
-```
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--max-cases N` | `1000` | Seeded sample size **per task** of held-out cases |
-| `--top-n K` | `10` | Number of regular recommendations and the K of the metrics |
-| `--step S` | `0.1` | Grid step of the weights (must divide 1); smaller is finer but slower |
-
-How it works:
-
-1. It builds the evaluation model (`holdout=True`) and the same held-out cases as the evaluation.
-2. The cases are split **by pharmacy** into two halves: **validation** and **test**. No pharmacy is in both.
-3. On the validation half it tries every weight combination on the grid (each blend sums to 1) and keeps the one with the highest mean NDCG@K. The current weights win ties, so they only change for a real improvement. The cross-selling and homepage blends are tuned first, then the product selection weights shared by both.
-4. It prints the metrics of the current and the tuned weights on **both** halves. Only the test half shows whether the improvement is real: it played no part in choosing the weights.
-5. It prints the suggested settings. Nothing is written automatically; copy them into `src/config.py` if the test half confirms the improvement.
-
-Rerun the tuning whenever the data changes substantially. The weights in `src/config.py` were tuned on the old synthetic generic groups and should be retuned on the exported data.
-
 ### Run the web API
 
 ```bash
-MPLBACKEND=Agg ./myenv/bin/python -m uvicorn api:app --host 127.0.0.1 --port 8000
+./myenv/bin/python -m uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-The model is built in the background (about three minutes and ~6 GB of RAM on the full data). Meanwhile `http://localhost:8000/rec-api/health` reports `loading`, and it reports `ready` once the API can answer. Interactive documentation is at `http://localhost:8000/rec-api/docs`. See [Web API](#web-api).
+The model is built in the background (about 11-13 minutes and a peak of about 3.4 GB of RAM on the full data). Meanwhile `http://localhost:8000/rec-api/health` reports `loading`, and it reports `ready` once the API can answer. Interactive documentation is at `http://localhost:8000/rec-api/docs`. See [Web API](#web-api). On the server, `scripts/start_api.sh` (re)starts it detached.
 
-### Use individual modules
+### Run the evaluation
 
-Files such as `src/homepage.py`, `src/cross_selling.py` and `src/pipeline.py` provide reusable functions and classes. They have no command-line entry points of their own; use them through `main.py` or import them as shown in [Using the Code as a Library](#using-the-code-as-a-library).
+```bash
+./myenv/bin/python src/evaluation.py --max-cases 2000
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--max-cases N` | all cases | Seeded sample size **per task** (and of pharmacies for the reorder list); limits evaluation cases, not training data |
+| `--top-n K` | `10` | Number of suggestions requested and the K of the metrics |
+| `--window D` | `30` | Days after the cutoff in which a reorder product must be bought to count |
+
+It trains the engine on the invoices before the cutoff (`TEMPORAL_SPLIT_RATIO` of the date range, about 11 minutes) and prints the tables described in [Evaluation Method](#evaluation-method). Judge every change to the engine by the "model minus" rows: `*_better` is true only when the whole 95% interval of the paired difference is above 0.
 
 ## Configuration
 
-All settings live in [`src/config.py`](src/config.py).
+All settings live in [`src/config.py`](src/config.py). The main ones:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -334,23 +264,23 @@ All settings live in [`src/config.py`](src/config.py).
 | `PRODUCTS_CSV`, `STOCK_CSV`, `PHARMACIES_CSV`, `ORDERS_CSV` | files in `Data/` | Website data written by `src/db_export.py` |
 | `EXPORT_START_DATE` | `2025-01-01` | First invoice date exported (`--start` overrides it) |
 | `CUSTOMER_COMPANY_TYPE` | `5` | Customer type exported (5 = regular private customers) |
-| `CATCH_ALL_GENERIC_CODES` | `2100`, `2101`, `8000` | Generic codes that are broad categories; their products get groups of their own |
-| `CATCH_ALL_GENERIC_NAME`, `CATCH_ALL_MIN_SHARE` | food supplement, herbal medicine, medical device, cosmetic; `0.5` | A code is also a category when at least this share of its products with a generic name carry such a name |
-| `SERVING_WAREHOUSE_DAYS` | `90` | Window for choosing a pharmacy's serving warehouse |
-| `RIAL_PER_TOMAN` | `10` | Currency conversion for prices |
+| `CATCH_ALL_GENERIC_CODES`, `CATCH_ALL_GENERIC_NAME`, `CATCH_ALL_MIN_SHARE` | | Generic codes that are broad categories (for the product pages and the rules page) |
+| `SERVING_WAREHOUSE_DAYS`, `RIAL_PER_TOMAN` | `90`, `10` | Serving warehouse window; currency conversion |
 | `NEIGHBOR_RADIUS_KM` | `1` | Radius for "nearby pharmacies" |
-| `FP_MIN_SUPPORT` | `0.0003` | Minimum FP-Growth itemset support |
-| `RULE_MIN_CONFIDENCE` / `RULE_MIN_LIFT` | `0.4` / `1.2` | Association-rule filters |
-| `RECENT_PREFERENCE_DAYS` | `90` | Window for the recent-preference product signal |
-| `PHARMACY_PREFERENCE_WEIGHT`, `RECENT_PREFERENCE_WEIGHT`, `LOCAL_POPULARITY_WEIGHT`, `GLOBAL_POPULARITY_WEIGHT` | `0.20`, `0.20`, `0.30`, `0.30` | Product selection within a generic |
-| `TEMPORAL_SPLIT_RATIO` | `0.8` | Fraction of the **date range** used for training in evaluation (`holdout=True`) only |
-| `MIN_REORDER_PATTERN_SAMPLES` | `3` | Minimum purchase gaps of the pharmacy's own (purchases − 1) before its cycle for a generic is trusted |
-| `MIN_REORDER_REGULARITY` | `0.0` | Minimum regularity of the pharmacy's cycle; `0` disables the filter |
-| `MAX_REORDER_OVERDUE_CYCLES` | `1` | Further intervals after the due date during which a reminder is still shown |
-| `MAX_REORDER_REMINDERS` | `10` | Most reminders shown per pharmacy, most due right now first |
-| `RULE_WEIGHT`, `SELF_WEIGHT`, `NEIGHBOR_WEIGHT` | `0.70`, `0.10`, `0.20` | Cross-selling blend (sums to 1) |
-| `SELF_HOME_WEIGHT`, `NEIGHBOR_HOME_WEIGHT`, `POPULARITY_HOME_WEIGHT` | `0.60`, `0.00`, `0.40` | Homepage blend (sums to 1) |
-| `DEMO_PHARMACY_ID`, `DEMO_BASKET` | | Inputs used by `main.py` demos |
+| `PROFILE_WINDOW_DAYS`, `PROFILE_PERSONAS`, `PROFILE_SIMILAR` | `365`, `16`, `30` | Pharmacy profiles |
+| `RANK_HORIZON_DAYS`, `RANK_LOOKBACK_DAYS` | `30`, `365` | The model predicts purchases within the horizon; the pharmacy's products of the lookback are candidates |
+| `RANK_POPULAR_CANDIDATES`, `RANK_SIMILAR_CANDIDATES`, `RANK_PERSONA_CANDIDATES` | `100`, `50`, `30` | Further candidates per pharmacy |
+| `RANK_TRAINING_SNAPSHOTS`, `RANK_NEGATIVE_SAMPLE` | `3`, `0.2` | Training snapshots (30 days apart) and the share of non-purchases kept |
+| `BASKET_*` | | Basket pairs, multi-item rules and candidates |
+| `REMINDER_MIN_PURCHASES` | `4` | Purchase days in a year that make a product cyclic for a pharmacy: then it is only on the reorder list, never a homepage suggestion |
+| `REMINDER_MIN_DUE_RATIO`, `REMINDER_MIN_PROBABILITY`, `REMINDER_LIMIT` | `0.7`, `0.4`, `5` | Due reminders (also shown on the homepage and with the basket) |
+| `UPCOMING_DAYS`, `UPCOMING_MIN_PROBABILITY`, `UPCOMING_LIMIT` | `14`, `0.2`, `30` | Further products of the reorder list: due within 14 days or overdue by less than one cycle |
+| `REORDER_PAGE_REMINDERS`, `SUGGESTION_DIVERSITY_DECAY` | `18`, `0.9` | Reminders on the reorder list; category diversity of the suggestions |
+| `REASON_MIN_CONTRIBUTION`, `REASON_LIMIT` | `0.1`, `3` | Which feature groups are named as reasons |
+| `FEEDBACK_DB`, `FEEDBACK_DISLIKE_DAYS` | `Data/feedback.sqlite`, `90` | Feedback log; how long a dislike hides a product |
+| `FEEDBACK_IN_MODEL`, `FEEDBACK_WINDOW_DAYS` | `False`, `180` | Use the feedback as model features (turn on once enough events are collected) |
+| `TEMPORAL_SPLIT_RATIO` | `0.8` | Fraction of the date range used for training in the evaluation |
+| `TREND_*` | | Nearby trends page |
 
 ## Using the Code as a Library
 
@@ -360,70 +290,21 @@ Run this example from the project root after installing dependencies and providi
 import sys
 
 sys.path.insert(0, "src")
-from pipeline import build_pipeline
+from data_preparation import load_and_merge
+from engine import ProductEngine
+from geospatial import build_neighbor_dict, build_pharmacy_locations
 
-artifacts = build_pipeline(verbose=False)
+customers, _, _, sales = load_and_merge()
+engine = ProductEngine(sales, build_neighbor_dict(build_pharmacy_locations(customers)))
 
-cross = artifacts["recommender"].cross_selling_recommend_products(
-    pharmacy_id=140300946,
-    current_basket=[31376, 32230],
-    top_n=10,
-)
-home = artifacts["homepage"].homepage_recommend_products(
-    pharmacy_id=140300946,
-    top_n=10,
-)
-
-print(cross)
-print(home)
+reorders = engine.reminders(140300946) + engine.upcoming(140300946)
+home = engine.homepage(140300946, top_n=10, without_cycle=True)
+basket = engine.cross_sell(140300946, [31376, 32230], top_n=10)
 ```
 
-`build_pipeline()` returns a dictionary of artifacts. The most useful entries are `recommender` (a `CrossSellingRecommender`), `homepage` (a `HomepageRecommender`), `train_data`, `test_data`, `rules`, `neighbor_dict` and `product_to_generic`.
+`ProductEngine(sales, neighbor_dict, allowed=None)` trains on all the sales rows; `allowed` limits the products that may be recommended (the website passes the active ones). Every method takes `available` (a function product ID → bool, for stock), `exclude` (product IDs) and `as_of` (default today, for the days since a purchase).
 
-By default the model is trained on **all** invoices, so recommendations use the most recent purchases and every known product; `test_data` is then empty and `cutoff_date` is `None`. Pass `holdout=True` only for evaluation: the model is then trained on the earlier invoices and the later ones are returned as `test_data` for `evaluate_holdout()`.
-
-Both methods accept an optional `as_of_date`. Without it the call is **live**; with it the call is **historical** (see [Live and historical mode](#live-and-historical-mode)).
-
-### Output format
-
-Each call returns a list of dictionaries. The list contains **all due reorder reminders first**, followed by up to `top_n` regular suggestions, with no duplicate generics. Its length can therefore exceed `top_n`, and even `top_n=0` returns the due reminders. Use `recommendation_type` to render the two sections separately. A generic already in the current basket is excluded from both sections.
-
-Fields present in every item:
-
-| Field | Description |
-| --- | --- |
-| `generic_id` | Recommended generic group, e.g. `GEN-571`, or `P-<product id>` for a product in a group of its own |
-| `generic_score` | Score used to rank the generic |
-| `generic_scores` | Per-source components of `generic_score` |
-| `selected_product_id` | Product chosen to represent the generic |
-| `product_score` | Final score of the selected product within its generic |
-| `product_scores` | Product selection features and final score |
-| `source` | Sources that contributed a nonzero score (e.g. `["self", "neighbor"]`) |
-| `graph` | Generic–product graph used for the product choice (for explanation) |
-| `recommendation_type` | `reorder` or `regular` |
-| `is_mandatory` | `True` for reorder reminders, `False` for regular suggestions |
-
-Additional fields on `reorder` items: `due_date`, `last_purchase_date`, `expected_reorder_interval`, `regularity_score`, `reorder_score` and `overdue_days`.
-
-### Live and historical mode
-
-**Live calls** (no `as_of_date`) read the system clock on every request and check the configured sales CSV:
-
-- The first call reads the complete positive purchase history, including purchases made after the model was built. Appended or corrected sales trigger a refresh. Both engines share the cache.
-- Last purchase dates and median intervals are recomputed for known generics, so new purchases move reminders forward without retraining the regular recommendations.
-- Future-dated rows are ignored until their timestamp arrives.
-- Missing, unreadable or concurrently modified files raise an explicit error rather than silently serving stale reminders. Update the CSV atomically where possible.
-- This reads a local sales file, not an external sales system; new purchases must first reach that file.
-
-**Historical calls** (explicit `as_of_date`) use only the frozen training reorder statistics and never read the live CSV. The evaluation always passes explicit dates. Dates earlier than the training reference date are rejected.
-
-In both modes:
-
-- New product IDs absent from the model's generic mapping are excluded until the model is rebuilt. New purchases of known products and new pharmacies are supported.
-- Naive timestamps follow the server's local time; timezone-aware histories use their timezone.
-- Qty handling is the same.
-
-Single-source functions (`fp_growth_based_recommendations`, `self_recommend_products`, `neighbor_recommend_products`) and the explanation tables in `src/evaluation.py` also work at the generic-group level. These explanations are not quality metrics.
+Each method returns a list of dictionaries: `product_id`, `score` (the model's probability), `recommendation_type` (`regular`, `reorder` or `upcoming`) and `reasons`, a list of `{"code", "share", "values"}` with the figures behind each reason. Reorder rows add `last_purchase_date`, `due_date`, `interval_days`, `overdue_days`, `days_until_due` and `purchases`. `src/service.py` turns them into the website's JSON with Persian reason sentences.
 
 ## Web API
 
@@ -435,9 +316,11 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
 | `GET /rec-api/meta` | Data range and counts | Profile, data notice |
 | `GET /rec-api/pharmacies?query=&limit=` | Pharmacies with sales, most active first; `query` matches the name or the code | Pharmacy picker |
 | `GET /rec-api/pharmacies/{id}` | Name, address, phone, town, serving warehouse, location, neighbor and order counts | Profile, sidebar, header |
-| `GET /rec-api/pharmacies/{id}/suggestions?top_n=12` | Homepage recommendations: due reminders, then regular suggestions. The regular items are picked from twice `top_n` candidates and re-ranked so one category does not fill the list: each further item of a category already listed counts `SUGGESTION_DIVERSITY_DECAY` (0.9) times less, which on the hold-out cut the largest category's share of a 36-item list from 26% to 17% without a measurable loss in accuracy. The suggestions page shows only the regular items (reminders have their own page): the 18 the model rates most likely, 2 pages of 9 | Dashboard, suggestions |
-| `POST /rec-api/pharmacies/{id}/cross-sell` | Body `{"products": [31376, ...], "top_n": 12}`; basket recommendations, each with a page `section` | New order |
-| `GET /rec-api/pharmacies/{id}/reorders` | Due reorder reminders | Reorder page, dashboard |
+| `GET /rec-api/pharmacies/{id}/suggestions?top_n=12` | Homepage: the due reminders, then up to `top_n` suggestions without the pharmacy's cyclic products, re-ranked so one category does not fill the list (each further item of a category listed counts `SUGGESTION_DIVERSITY_DECAY` times less) | Dashboard, suggestions |
+| `POST /rec-api/pharmacies/{id}/cross-sell` | Body `{"products": [31376, ...], "top_n": 12}`; the due reminders not in the basket, then basket suggestions, each with a page `section` | New order |
+| `GET /rec-api/pharmacies/{id}/reorders` | One list: the due reminders and the other cyclic products due within 14 days or recently overdue, the longest overdue first | Reorder page, dashboard |
+| `POST /rec-api/pharmacies/{id}/events` | Body `{"events": [{"type", "productId", "page", "recommendationType", "rank", "score", "reasons"}]}`; `type` is `impression`, `click`, `add_to_cart`, `like`, `dislike` or `clear`. Stored in the local feedback log | All suggestion cards |
+| `GET /rec-api/pharmacies/{id}/votes` | The pharmacy's current votes, `{"items": {product ID: "like" \| "dislike"}}` | |
 | `GET /rec-api/pharmacies/{id}/history?limit=&offset=` | Orders, newest first, with status, paid total and paid lines | Purchase history, dashboard |
 | `GET /rec-api/pharmacies/{id}/nearby-trends?top_n=&scope=` | What the neighbors that bought anything in the last `TREND_WINDOW_DAYS` (`activeNeighborCount`) bought, per generic and category: `orderPercent`, the share of their order days that included it (the ranking; `barPercent` scales it to the top item), and `buyers` / `percent`, how many of them bought it; `growthPercent` / `isNew`, its change against the `TREND_WINDOW_DAYS` before (same neighbors); `yourOrderPercent`, the pharmacy's own share of its orders, and `belowArea` when that is under half the area's. `scope=bought` / `not_bought` keeps the generics the pharmacy ever bought / never bought (`counts` gives the size of each); `rising` lists up to `TREND_RISING_ITEMS` generics that are new in the area or grew by at least `TREND_RISING_MIN_GROWTH`%, bought by at least `TREND_RISING_MIN_SHARE` of the active neighbors; `hidden` below `TREND_MIN_NEIGHBORS` active neighbors | Nearby trends, dashboard |
 | `GET /rec-api/products?query=&limit=&offset=&pharmacy_id=&category=` | Active products, most purchased first; `category` keeps one category | Products, new-order search |
@@ -447,56 +330,37 @@ Single-source functions (`fp_growth_based_recommendations`, `self_recommend_prod
 
 `pharmacy_id`, where accepted, makes `stock` the stock of that pharmacy's serving warehouse. Unknown pharmacies or products return `404`, and invalid parameters return `422`. While the model is loading or has failed, the data routes return `503`; the website then retries every few seconds.
 
-Each recommendation item contains `type` (`reorder` or `regular`),  `product` (`name`, `generic`, `category`, `producer`, `price` and `consumerPrice` in Toman, `stock` and `inStock` for the pharmacy), `level` and `reasons` (for the badge and explanation; at most two, and only those that hold: `cartTogether` for a basket co-occurrence of at least 5%, `frequentBuy` when the pharmacy bought the generic in at least 3 invoices, `recent` when it bought the product in the last 90 days, `nearbyPopular` when at least 30% of its neighbors bought the generic, and `popular` only for a generic the pharmacy never bought), `factors` (product-choice features as percentages), the raw `genericScores`, and, for reminders, `lastPurchaseDate`, `dueDate`, `intervalDays` and `overdueDays` (the website rounds the interval: whole days under 10, 5-day steps under 45, else months). `/reorders` returns up to `REORDER_PAGE_REMINDERS` (18) reminders for the reorder page; the homepage and basket lists include the first `MAX_REORDER_REMINDERS`. Every product has a `category`: its therapeutic category, else the broad category of its generic name (food supplement, herbal, medical device, cosmetic), else `سایر`.
+Each recommendation item contains `type` (`reorder` or `regular`), `productId`, `product` (`name`, `generic`, `category`, `producer`, `price` and `consumerPrice` in Toman, `stock` and `inStock` for the pharmacy), `score`, `level` (card badge), `reasons` (reason codes, most important first), `reasonTexts` (the Persian sentences), `reasonDetails` (`code`, `text` and `percent`, its share of the score), `vote` (the pharmacy's `like` / `dislike`, or null) and, for the basket, `section`. Reorder items add `lastPurchaseDate`, `dueDate`, `intervalDays`, `overdueDays`, `daysUntilDue` and `purchaseCount`. A product the pharmacy disliked is left out of every list for `FEEDBACK_DISLIKE_DAYS`. A neighbor reason is shown only with at least `TREND_MIN_NEIGHBORS` active neighbors, so it never reveals one competitor's purchases. Every product has a `category`: its therapeutic category, else the broad category of its generic name, else `سایر`.
 
 Things to know:
 
-- **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. If no product of a generic is in stock, the generic is not recommended. Products without a price are recommended and shown without one.
+- **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. Inactive and deleted products are never recommended; products without a price are, and are shown without one.
 - **No authentication.** Any caller can read any pharmacy's data by changing the ID. Keep the API on an internal network, and add login and a pharmacy check before exposing it (see [Limitations](#limitations)).
-- Purchase history, stock and prices come from the files loaded at startup; export the data again and restart the API to show newer ones. Reorder reminders follow the live sales file as described in [Live and historical mode](#live-and-historical-mode).
+- Purchase history, stock and prices come from the files loaded at startup; export the data again and restart the API to show newer ones (`scripts/refresh_data.sh` does both every night).
+- The feedback log is the only file the API writes, in `Data/`; the sales database is only read, by `src/db_export.py`.
 - Run a single worker (`--workers 1`): each worker would build its own copy of the model.
 - To call the API from another origin, list it in `API_CORS_ORIGINS` (comma-separated). The website normally needs no CORS because it calls `/rec-api` on its own origin through a proxy.
 
 ## Recommendation Logic
 
-1. **Cleaning.** Duplicate rows, invalid identifiers or dates, and invalid or nonpositive quantities are removed before use. The model represents positive purchases; it does not offset returns against earlier purchases.
-2. **Chronological split (evaluation only).** With `holdout=True`, invoices are split by time; the default serving model is trained on all of them. The cutoff is the start of the date range plus 80% of its duration, rather than 80% of rows or invoices. Each invoice must have a single timestamp. Data with only one timestamp is rejected with an explicit error.
-3. **Training-only statistics.** Regular recommendation statistics, association rules, product preferences and historical reorder patterns are built only from training data (all invoices by default, the earlier ones with `holdout=True`). Live reorder reminders use the latest available sales separately. Single-product invoices and infrequent products remain in the history; the FP-Growth support threshold controls the frequency required for pattern extraction.
-4. **Real generic groups.** Products that share a generic code (`Product.ProductMain.GenericCode`, for example all brands of furosemide 40 mg tablets) form one group `GEN-<code>` and are treated as substitutes. Products without a code, with the placeholder code `0` or with a catch-all category code each form a group of their own `P-<product id>`. Catch-all codes are broad categories rather than substitutes (food supplements, herbal medicines, medical devices, cosmetics): the `CATCH_ALL_GENERIC_CODES`, plus every code where at least `CATCH_ALL_MIN_SHARE` of the products with a generic name carry a category name (for example `80017`, `20000` or `55555`, about 55 codes). A real generic with a single mislabeled product stays a group. Products listed in [`generic_overrides.csv`](generic_overrides.csv) are moved to their checked group whatever their code (see [Check the generic groups](#check-the-generic-groups)). The mapping is written to `Data/generic_mapping.json` by the export. Only training products can be recommended, even if the mapping contains additional products.
-5. **Purchase model (default).** A gradient-boosted classifier ([`src/purchase_model.py`](src/purchase_model.py)) estimates, for every pharmacy and product, the probability that the pharmacy buys it within `PURCHASE_HORIZON_DAYS` (30). Candidates are the products the pharmacy bought in the last `PURCHASE_LOOKBACK_DAYS` plus the `PURCHASE_POPULAR_CANDIDATES` most widely bought products, so popular products it never bought compete on the same scale. Features: how often, how recently and how regularly the pharmacy bought the product and its generic, how active the pharmacy is, how popular the product and its brand are, and how its neighbors buy (of the neighbors that bought anything in the last 90 days, the share that bought the product and its generic). The neighbor features left accuracy unchanged on the hold-out but change about a fifth of each homepage list, and let the model show more reminders at the same purchase rate. It is trained on `PURCHASE_TRAINING_SNAPSHOTS` past snapshots of the training data (features at a date, labels from the following 30 days), so it never sees the future; only `PURCHASE_NEGATIVE_SAMPLE` of the non-purchases are kept for training and the probabilities are corrected for that. All three outputs rank with it:
-   - **Reorder reminders:** the pharmacy's own generics with a probability of at least `REORDER_MIN_PROBABILITY`, most likely first, at most `MAX_REORDER_REMINDERS`. The last purchase, usual interval and due date shown come from the pharmacy's history of the generic. A purchase in the live sales file after the prediction date clears the reminder until the generic is due again.
-   - **Homepage:** the remaining generics by probability, each with the product the model rates highest, then the most popular products for pharmacies with little history.
-   - **Cross-selling:** `PURCHASE_RULE_WEIGHT × co-occurrence score + probability`, then popular products. The co-occurrence score ([`src/cooccurrence.py`](src/cooccurrence.py)) is, for the best generic in the basket, the share of its training invoices that also contained the candidate, smoothed by `COOCCURRENCE_SMOOTHING` and ignoring pairs bought together fewer than `COOCCURRENCE_MIN_PAIRS` times. It gives 97% of baskets a signal, against 15% for the FP-Growth rules (which match only frequent, confident patterns and are now used only by the fallback, the `/rec-api/rules` page and the demos), and on the hold-out raised the cross-selling hit rate from 22.5% to 31.4%.
-
-   On the chronological hold-out (2000 cases per task) it beats the history blends below and both baselines: cross-selling hit rate 22.5% (was 20.9%), homepage NDCG 0.083 (was 0.077) and hit rate 40.6% (was 37.9%), and 24.9% of reminders followed by a purchase within 30 days (was 15.8%; the pharmacy's most-bought generics reach 20.6%). Points 6 and 7 and the due-date rules of point 9 apply only with `USE_PURCHASE_MODEL = False`, or when the data is too small to train the model.
-6. **Cross-selling score (fallback).** Regular cross-selling combines three normalized sources:
-   - association rules (weight 0.70): the strongest applicable rule's `confidence × log(1 + lift)`, divided by the maximum over all rules
-   - pharmacy history (weight 0.10): the generic's invoice count relative to the pharmacy's most frequent generic
-   - neighbor history (weight 0.20): the fraction of nearby pharmacies that bought the generic
-
-   The weights were chosen with `src/tuning.py` (see [Tune the scoring weights](#tune-the-scoring-weights)) on the old synthetic generic groups; retune them on the exported data. Generic groups already in the basket are excluded.
-7. **Homepage score (fallback).** Homepage recommendations combine pharmacy history (0.60), neighbor history (0.00) and overall popularity (0.40), as chosen with `src/tuning.py`. Neighbor history is kept as a source, so a retuning can bring it back. Purchase frequency is measured by distinct invoices.
-8. **Generic first, then product.** Both outputs rank generic groups first, then select one product from each group. Product selection uses historical preference, purchases in the last 90 days of training, local popularity and overall popularity. The product selection score does not change the generic ranking.
-9. **Reorder reminders.** Reorder is an independent reminder component shared by both engines. With the purchase model they are chosen as in point 5; otherwise:
-   - Each pharmacy's reorder cycle is learned separately for every generic, from its own consecutive purchase days. The **median gap** becomes its expected reorder interval. Pharmacies of different sizes reorder the same generic at very different rates, so pooling their gaps (the previous approach) produced reminders that were rarely followed by a purchase.
-   - The **regularity score** is `1 − std(gaps) / mean(gaps)` of the pharmacy's own gaps, clipped to [0, 1].
-   - A pharmacy–generic pair qualifies only with at least `MIN_REORDER_PATTERN_SAMPLES` gaps (four purchases with the default), a positive median and a regularity score of at least `MIN_REORDER_REGULARITY`.
-   - The due date is the last purchase day plus the interval. The reminder is shown from the due date until `MAX_REORDER_OVERDUE_CYCLES` more intervals have passed; after that the pharmacy has most likely stopped buying the generic and the reminder is dropped.
-   - Reminders inside that window are shown in the reorder section, regardless of the regular `top_n` limit: the most due right now (highest `reorder_score`) first, at most `MAX_REORDER_REMINDERS` per pharmacy.
-   - The `reorder_score` rises toward the due date, then halves for each additional interval, multiplied by regularity. It orders the reminders and chooses which ones are shown when there are more than `MAX_REORDER_REMINDERS`.
-   - A reminder offers the product the pharmacy itself buys in the generic (the one it bought most in the last `RECENT_PREFERENCE_DAYS`, then most overall), not the most popular brand. Only when none of its own products can be offered (out of stock for the pharmacy, inactive or deleted) does the regular product selection pick a substitute.
-
+1. **Cleaning.** Duplicate rows, invalid identifiers or dates, and invalid or nonpositive quantities are removed. The model represents positive purchases; it does not offset returns.
+2. **Candidates.** For each pharmacy: the products it bought in the last `RANK_LOOKBACK_DAYS`, the `RANK_POPULAR_CANDIDATES` products bought by the most pharmacies, and products it did not buy that its similar pharmacies buy (`RANK_SIMILAR_CANDIDATES`) or that fit its personas (`RANK_PERSONA_CANDIDATES`).
+3. **Features, in reason groups.** Its buying cycle (days since the last purchase, median gap, regularity, how due it is); its purchase frequency; the share of its 30 most similar pharmacies that bought the product recently; how well the product fits its personas; the share of its active neighbors within 1 km that bought it; popularity, trend and age of the product; the product's seasonal lift (its sales in the same 30 days a year earlier against that year's average); and the pharmacy's activity (context, never a reason). Later, optionally, the feedback features.
+4. **Purchase model.** A gradient-boosted classifier learns, from `RANK_TRAINING_SNAPSHOTS` past snapshots (features up to a date, label: bought in the next 30 days), the probability of a purchase. It never sees the future of a snapshot, and its probabilities are corrected for the sampled non-purchases.
+5. **Lists.** A product the pharmacy bought on at least `REMINDER_MIN_PURCHASES` days of the last year is *cyclic* and appears only on the reorder list: as a due reminder when at least `REMINDER_MIN_DUE_RATIO` of its usual gap has passed and the probability is at least `REMINDER_MIN_PROBABILITY`, or as coming up when it is due within `UPCOMING_DAYS` or overdue by less than one gap and the probability is at least `UPCOMING_MIN_PROBABILITY`. The homepage suggestions are the other candidates, most probable first. Pharmacies with little history are filled with popular products scored by the model.
+6. **Basket.** Candidates are the products most bought with the basket (summed smoothed confidence of each basket product's pairs), those of the multi-item FP-Growth rules ("a and b, then c") the basket matches, and the pharmacy's own recent products. A second classifier, trained on past invoices with half of their products hidden, ranks them from the pair and rule signals together with the pharmacy features of point 3, so the same basket gets different suggestions in different pharmacies.
+7. **Reasons.** For each shown product, each reason group is set to "no signal" in turn (the pharmacy's history as never bought, shares as 0, popularity and season at their median) and the drop in the predicted log-odds is its contribution. The groups adding at least `REASON_MIN_CONTRIBUTION` are the reasons, largest first, at most `REASON_LIMIT`, with their share of the total. A product never bought has no cycle or frequency reason, and one bought on fewer than `REMINDER_MIN_PURCHASES` days has no cycle reason (it counts as frequency).
+8. **Feedback.** A dislike hides the product from the pharmacy for `FEEDBACK_DISLIKE_DAYS`. With `FEEDBACK_IN_MODEL`, the pharmacy's own vote and impressions and each product's share of likes and of clicks per impression become model features, with the "feedback" reason.
 
 ## Evaluation Method
 
-`Precision@K`, `Recall@K`, `HitRate@K` and `NDCG@K` are measured at the **actual product level**. Precision uses K as the denominator even when fewer than K recommendations are returned. Fixed-K metrics score only the first K displayed entries (reminders first); extra mandatory reminders remain in the output and are counted in `displayed_reorders`.
+`src/evaluation.py` trains the engine on the invoices before the cutoff and measures `Precision@K`, `Recall@K`, `HitRate@K` and `NDCG@K` at the product level on the later ones (precision always divides by K). Every metric has a 95% interval, and the model is compared case by case with simple lists built from the same training data:
 
-- **Cross-selling:** part of each multi-product test invoice is revealed as the basket, and the remaining products are the prediction targets, using a roughly half-and-half split. Single-product invoices are skipped and counted in `skipped_singletons`. Hiding uses a fixed random seed and does not model the actual order in which products were added.
-- **Homepage:** the model fixed at the end of training predicts each pharmacy's first future invoice. This explicitly uses the training reference date for homepage reminders, which measures future prediction rather than simulating daily model updates. Cross-selling explicitly uses the test invoice date. Neither evaluation calls the live clock.
-- Unknown products remain in the targets, and failing to predict them counts as an error. The output reports `evaluated_cases`, `eligible_cases` and `unknown_targets`.
-- Metrics are averaged across invoices. A hidden product whose generic group is already in the visible basket may be unrecoverable under the policy that excludes duplicate generic groups.
-- Every metric is reported with a 95% confidence interval, and the model is compared case by case with two baselines (most popular products, and the pharmacy's own most-bought products). The paired comparison is what shows whether the model, or a change to it, is really better.
-- Reorder reminders are evaluated separately: a reminder shown at the cutoff is correct when the pharmacy buys the generic within the window (30 days by default).
+- **Suggestions:** each sampled pharmacy's first later invoice against its homepage suggestions (as on the website: no cyclic products, none of its reorder list), against the most popular products and the most popular products without the pharmacy's cyclic ones.
+- **Basket:** about half of a later invoice of 2+ products is the basket and the rest are the targets, against the most popular products not in the basket.
+- **Reorders:** the share of the reorder list's products bought within `--window` days of the cutoff, and `system`, the share of suggestion cases where the reorder list or the suggestions held a product of the invoice.
+
+The cutoff moves with the data (it is a share of the date range), so compare results only on the same data. On the data up to 2026-10-31 (2000 cases per task): the basket suggestions reached a hit rate of 0.34 against 0.20 for popular products; the suggestions 0.34, as the popular products without the pharmacy's cyclic ones (NDCG 0.061 against 0.054); 38% of due reminders and 26% of coming-up products were bought within 30 days; and the reorder list and suggestions together held a product of 39% of the invoices.
 
 ## Docker Deployment
 
@@ -519,7 +383,7 @@ Both images are built on one machine, pushed to the registry and pulled on the s
 | [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
 
-The server needs **about 6 GB of free RAM** for the API (8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
+The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
 
 ### Settings (`.env`)
 
@@ -551,7 +415,7 @@ docker compose push
 
 The build downloads the `node:22-slim`, `nginx:stable-alpine` and `python:3.12-slim` base images from Docker Hub, the npm packages from the npm registry and the Python packages from PyPI, so the build machine needs access to all three. The server only pulls the finished images, so it doesn't need them.
 
-To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about three minutes after start.
+To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about 11-13 minutes after start.
 
 ### 2. Start the services (server)
 
@@ -603,7 +467,7 @@ docker compose down        # stop and remove the container
 | The site doesn't open from other computers | Allow `WEB_PORT` in the server firewall, and use the server's IP address, not `localhost`. |
 | Changes don't appear after `docker compose up -d` | The image wasn't rebuilt under a new tag. Raise `IMAGE_TAG`, then build, push and run `docker compose up -d` again. |
 | The site shows "سرویس پیشنهاد در دسترس نیست" | The API failed to start or to build the model. Run `docker compose logs api`; the usual cause is missing files in `Data/`. |
-| The site keeps showing the model-loading message | The model takes about three minutes to build. If it never finishes, check `docker compose logs api` and the server's free memory. |
+| The site keeps showing the model-loading message | The model takes about 11-13 minutes to build and needs about 3.4 GB of free memory. If it never finishes, check `docker compose logs api` and the server's free memory. |
 
 ## Testing
 
@@ -611,7 +475,7 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, independent datasets and don't require the customer or sales CSV files. They cover data cleaning, rule mining, the temporal split, reorder statistics and reminders, live CSV refresh, both recommenders, product selection, the evaluation metrics, the `main.py` demos, the export helpers, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
+The tests use small, generated datasets and don't require the customer or sales CSV files, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the export helpers, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
 ## Web Front-End (web-base44)
 
@@ -632,13 +496,12 @@ npm run dev
 
 ## Limitations
 
-- About a third of sales are products in groups of their own (catch-all codes or no code), so no substitutes are known for them.
-- The live reorder cache reads a local CSV file; there is no connection to a live sales database.
-- Products first sold after the model was built are recommended only after the model is rebuilt.
+- The engine is measured on past data only; whether users act on the suggestions shows only in the feedback log, which needs some weeks of use.
+- The homepage suggestions (without the pharmacy's cyclic products) are only as accurate as a list of popular products; their value is the personalization and the reasons.
+- Products first sold after the model was built are recommended only after the nightly rebuild.
 - The model uses positive purchases only; returns are not netted against earlier purchases.
+- No substitute is offered when a product is out of stock, and brand variants of the same product are not merged.
 - The web API has no authentication, and logins are not linked to pharmacies yet: the user picks a pharmacy in the website.
-- Association rules cover only about 300 generics (mostly product families bought together), so most baskets match no rule and cross-selling then relies on the pharmacy's own history and its neighbors.
-- Data quality follows the database: for example, a product whose `GenericName` in the database is wrong is grouped with the wrong generic.
 
 ## Troubleshooting
 
@@ -650,7 +513,4 @@ npm run dev
 | `KeyError: 'CompanyType_ID'` or `'DepID'` | `Customers.csv` must include these columns, even though they are dropped. |
 | `ValueError: Each invoice must have one CreateDate ...` | An invoice has lines with different timestamps; fix the source data. |
 | `ValueError: Temporal evaluation needs at least two distinct invoice dates.` | The sales file covers only one timestamp. |
-| `ValueError: as_of_date cannot precede the training reference date.` | Pass a date on or after the last training date, or omit `as_of_date`. |
-| `RuntimeError: Sales file changed during refresh` | The CSV was written during a live request; retry the call. |
-| Execution stops while plots are shown | Close the chart windows, or run with `MPLBACKEND=Agg`. |
 | `./myenv/bin/pip: cannot execute` | The virtual environment was moved or copied. Use `./myenv/bin/python -m pip`, or recreate `myenv`. |

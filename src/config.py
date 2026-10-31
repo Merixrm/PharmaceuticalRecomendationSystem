@@ -78,17 +78,6 @@ SERVING_WAREHOUSE_DAYS = 90
 RIAL_PER_TOMAN = 10
 
 # ----------------------------------------------------------------------
-# Product selection weights
-# ----------------------------------------------------------------------
-RECENT_PREFERENCE_DAYS = 90
-# Weights below were chosen by src/tuning.py on the synthetic generic groups
-# (2026-10); rerun it once real generic groups are available.
-PHARMACY_PREFERENCE_WEIGHT = 0.20
-RECENT_PREFERENCE_WEIGHT = 0.20
-LOCAL_POPULARITY_WEIGHT = 0.30
-GLOBAL_POPULARITY_WEIGHT = 0.30
-
-# ----------------------------------------------------------------------
 # Temporal train / test split
 # TEMPORAL_SPLIT_RATIO: fraction of the time range that goes to train.
 # E.g. 0.8 means the first 80% of the date range is train, last 20% test.
@@ -96,31 +85,9 @@ GLOBAL_POPULARITY_WEIGHT = 0.30
 TEMPORAL_SPLIT_RATIO = 0.8
 
 # ----------------------------------------------------------------------
-# Reorder pattern detection
-# Each pharmacy's reorder cycle for a generic is learned from its own
-# consecutive purchases (on a holdout of the real sales, pooling the gaps of
-# all pharmacies gave reminders that were rarely followed by a purchase).
-# MIN_REORDER_PATTERN_SAMPLES: minimum number of the pharmacy's own purchase
-#   gaps (purchases - 1) before its cycle for a generic is trusted.
-# MIN_REORDER_REGULARITY: minimum regularity_score (0-1; 1 = the pharmacy
-#   always reorders at exactly the same interval, 0 = its gaps are as wide as
-#   the average gap itself). 0 disables the filter: on the holdout it removed
-#   reminders without making the remaining ones more accurate.
-# MAX_REORDER_OVERDUE_CYCLES: a reminder is shown from its due date until this
-#   many further expected intervals have passed; after that the pharmacy has
-#   most likely stopped buying the generic and the reminder is dropped.
-# MAX_REORDER_REMINDERS: at most this many reminders are shown per pharmacy,
-#   the most due right now (highest reorder score) first, so that large
-#   pharmacies that buy many generics regularly are not flooded.
-# ----------------------------------------------------------------------
-# خرید، یک چرخه، نظم خرید
-
-MIN_REORDER_PATTERN_SAMPLES = 3
-MIN_REORDER_REGULARITY = 0.0
-MAX_REORDER_OVERDUE_CYCLES = 1
-MAX_REORDER_REMINDERS = 10
+# Website lists
 # REORDER_PAGE_REMINDERS: reminders on the website's reorder page (two pages
-#   of 9); the homepage and basket lists show the first MAX_REORDER_REMINDERS.
+#   of 9); the homepage and basket lists show the first REMINDER_LIMIT.
 REORDER_PAGE_REMINDERS = 18
 # SUGGESTION_DIVERSITY_DECAY: on the suggestions page each further item of a
 #   category already listed counts this many times less, so that one
@@ -128,57 +95,85 @@ REORDER_PAGE_REMINDERS = 18
 SUGGESTION_DIVERSITY_DECAY = 0.9
 
 # ----------------------------------------------------------------------
-# Purchase model (src/purchase_model.py)
-# PURCHASE_HORIZON_DAYS: the model predicts purchases within this many days.
-# PURCHASE_LOOKBACK_DAYS: history used for each pharmacy-generic pair; pairs
-#   not bought in this window are not candidates.
-# PURCHASE_TRAINING_SNAPSHOTS: past snapshots the model is trained on, each
-#   PURCHASE_HORIZON_DAYS apart, ending at the last training date.
+# Product-level engine (src/profiles.py, src/ranker.py)
+# PROFILE_WINDOW_DAYS: purchases that pharmacy profiles are learned from.
+# PROFILE_PERSONAS: number of buying personas mixed in every pharmacy.
+# PROFILE_SIMILAR: most similar pharmacies (by purchases) kept per pharmacy.
+# RANK_HORIZON_DAYS: the ranker predicts purchases within this many days.
+# RANK_LOOKBACK_DAYS: a pharmacy's products bought in this many days are candidates.
+# RANK_POPULAR_CANDIDATES, RANK_SIMILAR_CANDIDATES, RANK_PERSONA_CANDIDATES:
+#   further candidates per pharmacy: the most widely bought products, and the
+#   products its similar pharmacies buy / that fit its personas, not bought.
+# RANK_TRAINING_SNAPSHOTS: past snapshots, RANK_HORIZON_DAYS apart, trained on.
+# RANK_NEGATIVE_SAMPLE: share of the pairs not bought kept for training.
 # ----------------------------------------------------------------------
-# USE_PURCHASE_MODEL: rank reminders, homepage and cross-selling with the
-#   purchase model; False keeps the history-based blends.
-USE_PURCHASE_MODEL = True
-PURCHASE_HORIZON_DAYS = 30
-PURCHASE_LOOKBACK_DAYS = 365
-PURCHASE_TRAINING_SNAPSHOTS = 2
-# PURCHASE_POPULAR_CANDIDATES: most widely bought products added as candidates
-#   for every active pharmacy, besides its own products.
-# PURCHASE_NEGATIVE_SAMPLE: share of the pairs not bought kept for training.
-PURCHASE_POPULAR_CANDIDATES = 100
-PURCHASE_NEGATIVE_SAMPLE = 0.25
-# REORDER_MIN_PROBABILITY: a reorder reminder is shown for one of the
-#   pharmacy's own generics when the model gives at least this probability
-#   that it is bought within PURCHASE_HORIZON_DAYS.
-# PURCHASE_RULE_WEIGHT: cross-selling ranks generics by purchase probability
-#   plus this weight times the basket's co-occurrence score, so what is
-#   bought with the basket comes first and the pharmacy's likely purchases
-#   break ties and fill the rest (weights from 3 up gave the same results).
-REORDER_MIN_PROBABILITY = 0.25
-PURCHASE_RULE_WEIGHT = 10.0
-# COOCCURRENCE_SMOOTHING, COOCCURRENCE_MIN_PAIRS: with the purchase model,
-#   cross-selling's basket score is the co-occurrence share of
-#   src/cooccurrence.py instead of the FP-Growth rules; pairs bought together
-#   in fewer than COOCCURRENCE_MIN_PAIRS training invoices are ignored.
-COOCCURRENCE_SMOOTHING = 20
-COOCCURRENCE_MIN_PAIRS = 3
-
-# ----------------------------------------------------------------------
-# Regular cross-selling weights (sum to 1; reorder is displayed separately)
-# ----------------------------------------------------------------------
-# Weights below were chosen by src/tuning.py on the synthetic generic groups
-# (2026-10); rerun it once real generic groups are available.
-RULE_WEIGHT = 0.70      # global association-rule score
-SELF_WEIGHT = 0.10      # pharmacy's own purchase history
-NEIGHBOR_WEIGHT = 0.20  # nearby pharmacies' purchase history
-
-# ----------------------------------------------------------------------
-# Homepage weights
-# ----------------------------------------------------------------------
-# Weights below were chosen by src/tuning.py on the synthetic generic groups
-# (2026-10); rerun it once real generic groups are available.
-SELF_HOME_WEIGHT = 0.60
-NEIGHBOR_HOME_WEIGHT = 0.00
-POPULARITY_HOME_WEIGHT = 0.40
+PROFILE_WINDOW_DAYS = 365
+PROFILE_PERSONAS = 16
+PROFILE_SIMILAR = 30
+RANK_HORIZON_DAYS = 30
+RANK_LOOKBACK_DAYS = 365
+RANK_POPULAR_CANDIDATES = 100
+RANK_SIMILAR_CANDIDATES = 50
+RANK_PERSONA_CANDIDATES = 30
+RANK_TRAINING_SNAPSHOTS = 3
+RANK_NEGATIVE_SAMPLE = 0.2
+# BASKET_SMOOTHING: invoices added to a basket product's count when sharing
+#   out its co-purchases, so rarely bought products give quiet scores.
+# BASKET_MIN_PAIRS: product pairs bought together in fewer invoices are ignored.
+# BASKET_RULE_MIN_SUPPORT, BASKET_RULE_MIN_CONFIDENCE: multi-item (a and b,
+#   then c) rules need this share of all invoices and this confidence.
+# BASKET_CANDIDATES: products most bought with a basket that are scored;
+#   BASKET_OWN_CANDIDATES of the pharmacy's own recent products are added.
+# BASKET_TRAINING_INVOICES: invoices sampled per snapshot to train on.
+BASKET_SMOOTHING = 20
+BASKET_MIN_PAIRS = 3
+BASKET_RULE_MIN_SUPPORT = 0.0002
+BASKET_RULE_MIN_CONFIDENCE = 0.2
+BASKET_CANDIDATES = 80
+BASKET_OWN_CANDIDATES = 40
+BASKET_TRAINING_INVOICES = 20000
+# REMINDER_*: a reorder reminder is shown for a product the pharmacy bought
+#   on at least REMINDER_MIN_PURCHASES days, when at least
+#   REMINDER_MIN_DUE_RATIO of its usual gap between purchases has passed and
+#   the model gives at least REMINDER_MIN_PROBABILITY that it is bought within
+#   RANK_HORIZON_DAYS; at most REMINDER_LIMIT per pharmacy, most probable first.
+#   On the hold-out (tuned on half of the pharmacies, measured on the other
+#   half) 0.4 made about 46% of the reminders come true within 30 days,
+#   against 25% for the earlier engine.
+REMINDER_MIN_PURCHASES = 4
+REMINDER_MIN_DUE_RATIO = 0.7
+REMINDER_MIN_PROBABILITY = 0.4
+REMINDER_LIMIT = 5
+# UPCOMING_DAYS, UPCOMING_LIMIT: the reorder page also lists, after the
+#   reminders, up to UPCOMING_LIMIT products the pharmacy buys on a cycle
+#   (REMINDER_MIN_PURCHASES) that are due within UPCOMING_DAYS or became due
+#   less than one usual gap ago. Such products are never homepage suggestions.
+#   UPCOMING_MIN_PROBABILITY: listed only when the model gives at least
+#   this probability that it is bought within RANK_HORIZON_DAYS. On the
+#   hold-out (tuned on half of the pharmacies, measured on the other half)
+#   0.2 made 26% of the listed products bought within 30 days (19% without a
+#   minimum) and left about 3,200 of 13,100 pharmacies with a reminder or a
+#   coming-up product.
+UPCOMING_DAYS = 14
+UPCOMING_LIMIT = 30
+UPCOMING_MIN_PROBABILITY = 0.2
+# FEEDBACK_DB: local SQLite file of the website's events and votes
+#   (src/feedback.py); the sales database is never written to.
+# FEEDBACK_DISLIKE_DAYS: a product a pharmacy disliked is not suggested to it
+#   again for this many days (unless it likes or clears its vote).
+# FEEDBACK_IN_MODEL: add the feedback features to the purchase model. Off
+#   until enough events are collected for the model to learn from them.
+# FEEDBACK_WINDOW_DAYS: events of this many days before a snapshot are its
+#   feedback features.
+FEEDBACK_DB = DATA_DIR / "feedback.sqlite"
+FEEDBACK_DISLIKE_DAYS = 90
+FEEDBACK_IN_MODEL = False
+FEEDBACK_WINDOW_DAYS = 180
+# REASON_MIN_CONTRIBUTION: a feature group is named as a reason when it adds
+#   at least this much to the log-odds of the recommendation; at most
+#   REASON_LIMIT reasons, and always at least one.
+REASON_MIN_CONTRIBUTION = 0.1
+REASON_LIMIT = 3
 
 # ----------------------------------------------------------------------
 # Web API
@@ -196,16 +191,3 @@ TREND_WINDOW_DAYS = 90
 TREND_RISING_ITEMS = 6
 TREND_RISING_MIN_GROWTH = 30
 TREND_RISING_MIN_SHARE = 0.2
-
-# ----------------------------------------------------------------------
-# Shared demo parameters
-# ----------------------------------------------------------------------
-DEMO_PHARMACY_ID = 140300946
-
-DEMO_BASKET = [
-    31376, 32230, 33485, 33694, 33879, 33903, 33911, 33920, 34142,
-    34424, 35981, 35995, 36117, 36124, 37765, 37776, 37777, 14010019,
-    14040057, 140100384, 140100820, 140200141, 140200354, 140200355,
-    140200444, 140200460, 140200657, 140200707, 140400322, 1403001112,
-    1403001316, 1403001358, 1403001446,
-]

@@ -32,6 +32,6 @@ export const crossSellSections = [
   { key: "reorder", title: "یادآوری سفارش مجدد", subtitle: "زمان سفارش دوباره این اقلام رسیده است" },
   { key: "association", title: "پیشنهاد برای تکمیل سفارش", subtitle: "بر اساس اقلام سبد فعلی شما" },
   { key: "history", title: "بر اساس سابقه خرید داروخانه شما", subtitle: "اقلامی که قبلاً سفارش داده‌اید" },
-  { key: "nearby", title: "محبوب در داروخانه‌های نزدیک", subtitle: "ترند منطقه شما" },
+  { key: "nearby", title: "پیشنهادهای دیگر برای شما", subtitle: "بر اساس داروخانه‌های مشابه و نزدیک و الگوی خرید شما" },
 ];
 
