@@ -37,6 +37,8 @@ log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 # Is something listening on host:port?
 port_open() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
 
+# A fresh clone has no Data/ yet: the first export creates its files in it.
+mkdir -p Data
 exec 9>"Data/.refresh.lock"
 if ! flock -n 9; then
     log "Another refresh is still running; skipping this one."
@@ -93,4 +95,4 @@ fi
 
 log "Restarting the API: $restart"
 bash -c "$restart"
-log "Done. The website shows the new data once the API has rebuilt the model (a few minutes)."
+log "Done. The website shows the new data once the API has rebuilt the model (about 13 minutes)."
