@@ -26,12 +26,26 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        # Python package index of the build (see .env.example).
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     image: cr.samiansoft.com/pharmacuticalrs-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
     pull_policy: missing
-    # Customers.csv, SalesResult.csv and (optional) Products.csv. Mounted
-    # read-write because the generic mapping JSON is created or extended here.
+    # The exported CSV files, read at start. Mounted read-write because the
+    # API writes the feedback log here (Data/feedback.sqlite: users' likes,
+    # dislikes and clicks; back it up, it is not rebuilt from the database).
     volumes:
       - ./Data:/app/Data
+    # The sales dates are local times: the API counts the days since a
+    # purchase with the same clock.
+    environment:
+      TZ: ${TZ:-Asia/Tehran}
+    # The API logs every request; keep the logs from growing without limit.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Not published on the host: only the web service reaches it.
     expose:
       - "8000"
@@ -46,6 +60,8 @@ services:
     pull_policy: missing
     profiles: ["tools"]
     network_mode: host
+    environment:
+      TZ: ${TZ:-Asia/Tehran}
     volumes:
       - ./Data:/app/Data
       - ./.env:/app/.env:ro
@@ -65,5 +81,10 @@ services:
     # The site starts at once and shows a loading message until the model is ready.
     depends_on:
       - api
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Start again after a crash or a server reboot, unless stopped by hand.
     restart: unless-stopped
