@@ -1,4 +1,4 @@
-"""Turn the trained recommendation artifacts into JSON-ready views for the web API."""
+"""Turn the site data and the trained engine into JSON-ready views for the web API."""
 
 import contextlib
 import io
@@ -13,8 +13,11 @@ from config import (
     NEIGHBOR_RADIUS_KM,
     ORDERS_CSV,
     PHARMACIES_CSV,
+    FEEDBACK_DB,
+    FEEDBACK_IN_MODEL,
     PRODUCTS_CSV,
     STOCK_CSV,
+    REMINDER_LIMIT,
     REORDER_PAGE_REMINDERS,
     SUGGESTION_DIVERSITY_DECAY,
     TREND_MIN_NEIGHBORS,
@@ -23,21 +26,24 @@ from config import (
     TREND_RISING_MIN_SHARE,
     TREND_WINDOW_DAYS,
 )
-from homepage import diversify
-from pipeline import build_pipeline
-from temporal import resolve_request_date
+from engine import ProductEngine
+from feedback import FeedbackStore
+from site_data import load_site_data
 
 
-# Thresholds for showing a reason (see RecommendationService._reasons): the
-# basket's co-occurrence share, the pharmacy's own invoices with the generic,
-# and the share of nearby pharmacies that bought it.
-REASON_MIN_BASKET_SCORE = 0.05
-REASON_MIN_OWN_PURCHASES = 3
-REASON_MIN_NEIGHBOR_SHARE = 0.3
-MAX_REASONS = 2
-
-# Cross-selling page sections, chosen by the strongest weighted component.
-CROSS_SELL_SECTIONS = {"rule": "association", "self": "history", "neighbor": "nearby"}
+# A season is named as a reason only when the product sells at least this
+# much more than usual at this time of year (1.1 = 10% more).
+REASON_MIN_SEASON_LIFT = 1.1
+# A rising trend is mentioned when the buyers of the last 30 days are at
+# least this many times the monthly average of the 60 days before.
+REASON_MIN_TREND = 1.3
+# A basket pair is described by its share of invoices when at least this
+# share of the basket product's invoices had the suggestion, else by how many
+# times more often than usual they are bought together.
+REASON_MIN_BASKET_SHARE = 0.2
+# Levels of a suggestion card by its main reason (rank < 3 is always "top").
+LEVEL_BY_REASON = {"cycle": "frequent", "frequency": "frequent",
+                   "neighbors": "trending", "popularity": "trending"}
 
 
 # ======================================================================
@@ -72,6 +78,11 @@ def _round(value, digits=4):
 # Convert a 0-1 feature into a whole percentage.
 def _percent(value):
     return int(round(100 * (_float(value) or 0.0)))
+
+
+# Write a number with Persian digits.
+def _fa(value):
+    return str(value).translate(str.maketrans("0123456789.", "۰۱۲۳۴۵۶۷۸۹٫"))
 
 
 # Serialize a timestamp as ISO 8601, or None when missing.
@@ -174,6 +185,23 @@ def load_orders(path=ORDERS_CSV):
     return frame
 
 
+# Re-rank suggestions so no single category takes over the list: each
+# further item of a category already chosen counts decay times less (decay=1
+# keeps the model's order). category_of maps a row to its category; score
+# names the row's ranking score.
+def diversify(rows, category_of, decay, top_n, score="score"):
+    remaining = list(rows)
+    chosen, shown = [], {}
+    while remaining and len(chosen) < top_n:
+        best = max(range(len(remaining)), key=lambda i: (
+            remaining[i][score] * decay ** shown.get(category_of(remaining[i]), 0), -i))
+        row = remaining.pop(best)
+        category = category_of(row)
+        shown[category] = shown.get(category, 0) + 1
+        chosen.append(row)
+    return chosen
+
+
 # ======================================================================
 # Service
 # ======================================================================
@@ -182,11 +210,15 @@ def load_orders(path=ORDERS_CSV):
 class RecommendationService:
 
     # Index sales, locations, products, stock and orders once so requests stay fast.
-    def __init__(self, artifacts, catalog=None, stock=None, profiles=None, orders=None,
-                 build_seconds=None):
-        self.ctx = artifacts["ctx"]
-        self.recommender = artifacts["recommender"]
-        self.homepage = artifacts["homepage"]
+    # site is the site_data.SiteData of the pages; engine is the product-level
+    # ProductEngine that ranks every suggestion; feedback is the FeedbackStore
+    # of the users' events and votes (None keeps none).
+    def __init__(self, site, catalog=None, stock=None, profiles=None, orders=None,
+                 build_seconds=None, engine=None, feedback=None):
+        self.site = site
+        self.engine = engine
+        self.feedback = feedback
+        self._persona_labels = {}
         self.catalog = catalog or {}
         self.profiles = profiles or {}
         self.build_seconds = build_seconds
@@ -195,18 +227,13 @@ class RecommendationService:
         self._stock_total = {}
         for (_, product), qty in self._stock.items():
             self._stock_total[product] = self._stock_total.get(product, 0) + qty
-        # Only products in stock for the pharmacy are ever recommended.
-        self.ctx.product_graph_ranker.is_available = (
-            lambda pharmacy, product: (self.stock_for(pharmacy, product) or 0) > 0)
-
-        ranker = self.ctx.product_graph_ranker
-        self._popularity = ranker.global_counts
-        self._recommendable = {p for products in self.ctx.generic_to_products.values() for p in products}
+        self._popularity = site.popularity
+        self._recommendable = {p for products in site.generic_to_products.values() for p in products}
         listed = {p for p, info in self.catalog.items() if info["active"]} | self._recommendable
         self._product_order = sorted(listed, key=lambda p: (-self._popularity.get(p, 0), p))
         self._generic_names = self._build_generic_names()
 
-        sales = artifacts["merged_data"]
+        sales = site.sales
         self._sales = sales
         self._sales_rows = sales.groupby("MainAccount_ID").indices
         self._invoice_counts = sales.groupby("MainAccount_ID")["SalesOrders_ID"].nunique().to_dict()
@@ -217,47 +244,45 @@ class RecommendationService:
         self._orders = orders if orders is not None else load_orders(None)
         self._order_rows = self._orders.groupby("MainAccount_ID").indices if not self._orders.empty else {}
 
-        customers = artifacts["customers"].drop_duplicates("MainAccount_ID")
+        customers = site.customers.drop_duplicates("MainAccount_ID")
         self._locations = {
             int(pharmacy): (lat, lon)
             for pharmacy, lat, lon in customers[
                 ["MainAccount_ID", "LatitudePoint", "LongitudePoint"]
             ].itertuples(index=False)
         }
-        end = pd.Timestamp(self.ctx.reference_date) if self.ctx.reference_date is not None else None
+        end = pd.Timestamp(site.reference_date) if not pd.isna(site.reference_date) else None
         window = pd.Timedelta(days=TREND_WINDOW_DAYS)
         # Trends compare the last TREND_WINDOW_DAYS with the same length before them.
-        self._recent = self._build_recent_purchases(self.ctx.train_data, end, window)
+        self._recent = self._build_recent_purchases(sales, end, window)
         self._previous = self._build_recent_purchases(
-            self.ctx.train_data, end - window if end is not None else None, window)
+            sales, end - window if end is not None else None, window)
 
-    # Build the model from the configured files and warm the live reorder cache.
+    # Load the site data and train the engine from the configured files
+    # (data_paths: customers_path, sales_path, mapping_path).
     @classmethod
     def build(cls, *, verbose=False, products_path=PRODUCTS_CSV, stock_path=STOCK_CSV,
-              pharmacies_path=PHARMACIES_CSV, orders_path=ORDERS_CSV, warm_up=True,
-              **pipeline_paths):
+              pharmacies_path=PHARMACIES_CSV, orders_path=ORDERS_CSV, feedback_path=FEEDBACK_DB,
+              **data_paths):
         started = time.monotonic()
-        # The pipeline prints EDA and progress tables; keep them out of server logs.
+        feedback = FeedbackStore(feedback_path)
+        # Loading prints progress tables; keep them out of server logs.
         output = contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO())
         with output:
-            artifacts = build_pipeline(verbose, products_path=products_path, **pipeline_paths)
-        service = cls(artifacts, load_catalog(products_path), load_stock(stock_path),
-                      load_pharmacies(pharmacies_path), load_orders(orders_path))
-        if warm_up:
-            service.warm_up()
+            site = load_site_data(products_path=products_path, **data_paths)
+            allowed = set(site.sales["ProductMain_ID"].unique()) - site.blocked
+            engine = ProductEngine(site.sales, site.neighbor_dict, allowed, verbose=verbose,
+                                   feedback=feedback.events() if FEEDBACK_IN_MODEL else None)
+        service = cls(site, load_catalog(products_path), load_stock(stock_path),
+                      load_pharmacies(pharmacies_path), load_orders(orders_path), engine=engine,
+                      feedback=feedback)
         service.build_seconds = round(time.monotonic() - started, 1)
         return service
-
-    # Read the live sales file now, so the first user request is not the slow one.
-    def warm_up(self):
-        history = self.ctx.live_reorder_history
-        if history is not None:
-            history.statistics(resolve_request_date(self.ctx.reference_date))
 
     # Name each generic group by its generic name, or by its only product's name.
     def _build_generic_names(self):
         names = {}
-        for generic, products in self.ctx.generic_to_products.items():
+        for generic, products in self.site.generic_to_products.items():
             for product in products:
                 info = self.catalog.get(product, {})
                 name = info.get("generic") if generic.startswith("GEN-") else info.get("name")
@@ -309,15 +334,16 @@ class RecommendationService:
     def meta(self):
         dates = self._sales["CreateDate"]
         return {
-            "referenceDate": _date(self.ctx.reference_date),
+            "referenceDate": _date(self.site.reference_date),
             "dataStartDate": _date(dates.min()) if not dates.empty else None,
             "dataEndDate": _date(dates.max()) if not dates.empty else None,
             "pharmacyCount": len(self._invoice_counts),
             "productCount": len(self._product_order),
-            "genericCount": len(self.ctx.generic_to_products),
-            "ruleCount": len(self.ctx.rules_list),
+            "genericCount": len(self.site.generic_to_products),
+            "ruleCount": len(self.site.rules_list),
             "catalogProductCount": len(self.catalog),
             "syntheticGenerics": False,
+            "engine": "product" if self.engine is not None else "generic",
             "currency": "toman",
             "neighborRadiusKm": NEIGHBOR_RADIUS_KM,
             "trendMinNeighbors": TREND_MIN_NEIGHBORS,
@@ -342,7 +368,7 @@ class RecommendationService:
             "name": profile.get("name") or f"داروخانه {int(pharmacy_id)}",
             "town": profile.get("town"),
             "invoiceCount": int(self._invoice_counts.get(pharmacy_id, 0)),
-            "neighborCount": len(self.ctx.neighbor_dict.get(pharmacy_id, [])),
+            "neighborCount": len(self.site.neighbor_dict.get(pharmacy_id, [])),
         }
 
     # List pharmacies with sales, most active first, filtered by ID or name.
@@ -377,7 +403,7 @@ class RecommendationService:
             "productCount": int(rows["ProductMain_ID"].nunique()),
             "firstPurchaseDate": _date(rows["CreateDate"].min()) if not rows.empty else None,
             "lastPurchaseDate": _date(rows["CreateDate"].max()) if not rows.empty else None,
-            "hasTrainingHistory": pharmacy_id in self.ctx.pharmacy_history,
+            "hasTrainingHistory": self.engine is not None and pharmacy_id in self.engine.by_pharmacy,
         }
 
     # ------------------------------------------------------------------
@@ -388,7 +414,7 @@ class RecommendationService:
     def product_view(self, product_id, pharmacy_id=None):
         product_id = int(product_id)
         info = self.catalog.get(product_id, {})
-        generic_id = self.ctx.product_to_generic.get(product_id)
+        generic_id = self.site.product_to_generic.get(product_id)
         stock = self.stock_for(pharmacy_id, product_id)
         return {
             "id": product_id,
@@ -439,10 +465,10 @@ class RecommendationService:
 
     # Describe one product and the recommendable products of its generic group.
     def product(self, product_id, pharmacy_id=None):
-        if product_id not in self.ctx.product_to_generic and product_id not in self.catalog:
+        if product_id not in self.site.product_to_generic and product_id not in self.catalog:
             return None
-        generic_id = self.ctx.product_to_generic.get(product_id)
-        alternatives = [p for p in self.ctx.generic_to_products.get(generic_id, []) if p != product_id]
+        generic_id = self.site.product_to_generic.get(product_id)
+        alternatives = [p for p in self.site.generic_to_products.get(generic_id, []) if p != product_id]
         return {
             "product": self.product_view(product_id, pharmacy_id),
             "alternatives": [self.product_view(p, pharmacy_id) for p in alternatives],
@@ -452,124 +478,230 @@ class RecommendationService:
     # Recommendations
     # ------------------------------------------------------------------
 
-    # Convert one engine row into the structure rendered by suggestion cards.
-    def _recommendation_view(self, pharmacy_id, row, rank, sections=None):
-        features = row.get("product_scores", {})
-        generic_scores = row.get("generic_scores", {})
+    # Return whether a product can be offered to the pharmacy: in stock at its
+    # serving warehouse (anything goes when no stock file was exported).
+    def _available(self, pharmacy_id):
+        if not self._stock:
+            return None
+        return lambda product: (self.stock_for(pharmacy_id, product) or 0) > 0
+
+    # Return the products not to suggest to the pharmacy: those it disliked.
+    def _disliked(self, pharmacy_id):
+        return self.feedback.disliked(pharmacy_id) if self.feedback is not None else set()
+
+    # Convert one engine row into the structure rendered by suggestion cards:
+    # its reasons as keys ("reasons"), sentences ("reasonTexts") and with
+    # their share of the score ("reasonDetails"), most important first, and
+    # the pharmacy's vote on it ("vote": "like", "dislike" or None).
+    def _recommendation_view(self, pharmacy_id, row, rank, sectioned=False, votes=None):
+        product_id = row["product_id"]
+        details = [{"code": reason["code"], "percent": _percent(reason["share"]), "text": text}
+                   for reason in row["reasons"]
+                   if (text := self._reason_text(pharmacy_id, reason)) is not None]
+        if not details:
+            details = [{"code": "pattern", "percent": 100,
+                        "text": "بر اساس الگوی خرید داروخانه شما پیشنهاد شده است"}]
         view = {
-            "id": f"{row['recommendation_type']}-{row['generic_id']}",
+            "id": f"{row['recommendation_type']}-{product_id}",
             "type": row["recommendation_type"],
             "rank": rank,
-            "genericId": row["generic_id"],
-            "genericName": self._generic_names.get(row["generic_id"]),
-            "score": _round(row["generic_score"]),
-            "product": self.product_view(row["selected_product_id"], pharmacy_id),
-            "sources": list(row["source"]),
-            "genericScores": {name: _round(value) for name, value in generic_scores.items()},
-            "factors": {
-                "you": _percent(features.get("pharmacy_preference")),
-                "recent": _percent(features.get("recent_preference")),
-                "local": _percent(features.get("local_popularity")),
-                "overall": _percent(features.get("global_popularity")),
-            },
+            "productId": product_id,
+            "genericId": self.site.product_to_generic.get(product_id),
+            "score": _round(row["score"]),
+            "product": self.product_view(product_id, pharmacy_id),
+            "reasons": [detail["code"] for detail in details],
+            "reasonTexts": [detail["text"] for detail in details],
+            "reasonDetails": details,
+            "vote": (votes or {}).get(product_id),
         }
-
         if row["recommendation_type"] == "reorder":
             view.update({
                 "level": "reorder",
                 "section": "reorder",
-                "reasons": ["reorder"],
+                "daysUntilDue": int(row["days_until_due"]),
                 "lastPurchaseDate": _date(row["last_purchase_date"]),
                 "dueDate": _date(row["due_date"]),
-                "intervalDays": _number(row["expected_reorder_interval"]),
+                "intervalDays": _number(round(row["interval_days"])),
                 "overdueDays": int(row["overdue_days"]),
-                "regularity": _round(row["regularity_score"]),
-                # The pharmacy's usual product when it can't be offered and
-                # the reminder shows a substitute; otherwise None.
-                "usualProduct": (self.product_view(row["usual_product_id"], pharmacy_id)
-                                 if row.get("usual_product_id") is not None else None),
+                "purchaseCount": int(row["purchases"]),
+                "usualProduct": None,
             })
             return view
-
-        reasons = self._reasons(pharmacy_id, row["generic_id"], generic_scores, features)
-
-        if rank < 3:
-            level = "top"
-        elif generic_scores.get("self", 0) >= 0.5:
-            level = "frequent"
-        elif generic_scores.get("neighbor", 0) >= 0.5:
-            level = "trending"
-        else:
-            level = "recommended"
-
-        # A basket match puts the suggestion with the basket, even when the
-        # pharmacy's history outweighs it; then its own history; then the area.
+        main = details[0]["code"]
+        level = "top" if rank < 3 else LEVEL_BY_REASON.get(main, "recommended")
         section = None
-        if sections:
-            if "cartTogether" in reasons:
-                section = sections["rule"]
-            elif row["generic_id"] in self.ctx.pharmacy_history.get(pharmacy_id, set()):
-                section = sections["self"]
+        if sectioned:
+            if main in ("basket", "rules"):
+                section = "association"
+            elif any(r["code"] in ("cycle", "frequency") for r in row["reasons"]):
+                section = "history"
             else:
-                section = sections["neighbor"]
-
-        view.update({"level": level, "reasons": reasons, "section": section})
+                section = "nearby"
+        view.update({"level": level, "section": section})
         return view
 
-    # The reasons shown for a suggestion: only the ones that really hold, most
-    # personal first, at most MAX_REASONS. "popular" is given only for a
-    # generic the pharmacy never bought, where popularity is the actual reason.
-    def _reasons(self, pharmacy_id, generic_id, generic_scores, features):
-        bought = self.ctx.pharmacy_product_frequency.get((pharmacy_id, generic_id), 0)
-        neighbors = self.ctx.neighbor_dict.get(pharmacy_id, [])
-        reasons = []
-        if (_float(generic_scores.get("rule")) or 0) >= REASON_MIN_BASKET_SCORE:
-            reasons.append("cartTogether")
-        if bought >= REASON_MIN_OWN_PURCHASES:
-            reasons.append("frequentBuy")
-        if (_float(features.get("recent_preference")) or 0) > 0:
-            reasons.append("recent")
-        if (len(neighbors) >= TREND_MIN_NEIGHBORS
-                and (_float(generic_scores.get("neighbor")) or 0) >= REASON_MIN_NEIGHBOR_SHARE):
-            reasons.append("nearbyPopular")
-        if bought == 0:
-            reasons.append("popular")
-        return reasons[:MAX_REASONS] or ["recent" if bought else "popular"]
+    # The Persian sentence for one engine reason, with its figures, or None
+    # when it must not be shown (too few neighbors to stay anonymous, or a
+    # season effect too small to mention).
+    def _reason_text(self, pharmacy_id, reason):
+        code, values = reason["code"], reason["values"]
+        if code == "cycle":
+            since = values.get("days_since_last")
+            interval = values.get("interval_days")
+            if since is None:
+                return None
+            if interval:
+                text = (f"حدوداً هر {_fa(round(interval))} روز این محصول را سفارش می‌دهید "
+                        f"و {_fa(round(since))} روز از آخرین سفارش آن گذشته است")
+                return text + ("؛ زمان سفارش بعدی رسیده است" if since >= interval
+                               else "؛ زمان سفارش بعدی نزدیک است" if since >= 0.7 * interval else "")
+            return f"{_fa(round(since))} روز از آخرین خرید این محصول گذشته است"
+        if code == "frequency":
+            if not values.get("purchases"):
+                return None
+            text = f"در یک سال گذشته {_fa(values['purchases'])} بار این محصول را خریده‌اید"
+            if values.get("purchases_90"):
+                text += f"، {_fa(values['purchases_90'])} بار در ۳ ماه اخیر"
+            return text
+        if code == "similar":
+            return (f"{_fa(_percent(values['share']))}٪ داروخانه‌هایی که الگوی خریدشان شبیه شماست، "
+                    "این محصول را در ۳ ماه اخیر خریده‌اند")
+        if code == "persona":
+            label = self._persona_label(values.get("persona"))
+            if label:
+                return (f"با الگوی خرید داروخانه شما همخوانی دارد: داروخانه‌هایی که مثل شما "
+                        f"«{label}» می‌خرند، این محصول را هم زیاد می‌خرند")
+            return "با الگوی خرید داروخانه شما همخوانی دارد"
+        if code == "neighbors":
+            if (values.get("neighbors") or 0) < TREND_MIN_NEIGHBORS or values.get("share") is None:
+                return None
+            return (f"{_fa(_percent(values['share']))}٪ داروخانه‌های اطراف شما (تا شعاع "
+                    f"{_fa(NEIGHBOR_RADIUS_KM)} کیلومتر) این محصول را در ۳ ماه اخیر خریده‌اند")
+        if code == "popularity":
+            text = f"{_fa(values['pharmacies'])} داروخانه این محصول را در ۳ ماه اخیر خریده‌اند"
+            if (values.get("trend") or 0) >= REASON_MIN_TREND:
+                text += " و خرید آن رو به افزایش است"
+            return text
+        if code == "feedback":
+            if values.get("own_vote") == 1:
+                return "قبلاً این پیشنهاد را پسندیده‌اید"
+            if values.get("like_share") is not None:
+                return (f"{_fa(_percent(values['like_share']))}٪ رأی داروخانه‌های دیگر به این "
+                        "پیشنهاد مثبت بوده است")
+            return None
+        if code == "season":
+            lift = values.get("lift")
+            if lift is None or lift < REASON_MIN_SEASON_LIFT:
+                return None
+            return (f"در همین موقع از سال گذشته، این محصول حدود {_fa(_percent(lift - 1))}٪ "
+                    "بیشتر از معمول خریده شد")
+        if code == "basket":
+            if values.get("product") is None:
+                return None
+            name = self._name(values["product"])
+            if values["share"] < REASON_MIN_BASKET_SHARE and (values.get("lift") or 0) >= 2:
+                return (f"همراه «{name}» حدود {_fa(round(values['lift']))} برابر بیشتر از معمول "
+                        "خریده می‌شود")
+            return (f"{_fa(_percent(values['share']))}٪ سفارش‌هایی که «{name}» "
+                    "داشته‌اند، این محصول را هم داشته‌اند")
+        if code == "rules":
+            products = values.get("products") or []
+            if len(products) < 2:
+                return None
+            return (f"در {_fa(_percent(values['confidence']))}٪ سفارش‌هایی که «{self._name(products[0])}» و "
+                    f"«{self._name(products[1])}» با هم بوده‌اند، این محصول هم بوده است")
+        return None
+
+    # Display name of a product.
+    def _name(self, product_id):
+        return self.catalog.get(int(product_id), {}).get("name") or f"کالای {int(product_id)}"
+
+    # Name a buying persona by the two catalog categories most common among
+    # its most typical products, or None when they have no known category.
+    def _persona_label(self, persona):
+        if persona is None or self.engine is None:
+            return None
+        if persona not in self._persona_labels:
+            counts = {}
+            for product in self.engine.persona_products(persona):
+                category = self.catalog.get(product, {}).get("category", OTHER_CATEGORY)
+                if category != OTHER_CATEGORY:
+                    counts[category] = counts.get(category, 0) + 1
+            top = sorted(counts, key=lambda c: (-counts[c], c))[:2]
+            self._persona_labels[persona] = " و ".join(top) or None
+        return self._persona_labels[persona]
 
     # Convert engine rows, ranking regular suggestions separately from reminders.
-    def _views(self, pharmacy_id, rows, sections=None):
+    def _views(self, pharmacy_id, rows, sectioned=False):
+        votes = self.feedback.votes(pharmacy_id) if self.feedback is not None else {}
         views = []
         rank = 0
         for row in rows:
-            views.append(self._recommendation_view(pharmacy_id, row, rank, sections))
-            if row["recommendation_type"] != "reorder":
+            views.append(self._recommendation_view(pharmacy_id, row, rank, sectioned, votes))
+            if row["recommendation_type"] == "regular":
                 rank += 1
         return views
 
-    # Homepage suggestions: all due reminders first, then up to top_n regular items.
+    # Homepage suggestions: the due reminders first, then up to top_n regular
+    # items, none of them suggested for the pharmacy's own buying cycle (those
+    # are reorder reminders only).
     # The regular items are drawn from twice as many candidates and re-ranked
     # so that one category does not fill the list (SUGGESTION_DIVERSITY_DECAY).
+    # Products the pharmacy disliked are left out of every list.
     def suggestions(self, pharmacy_id, top_n=12):
-        rows = self.homepage.homepage_recommend_products(pharmacy_id, top_n=2 * top_n)
-        reminders = [row for row in rows if row["recommendation_type"] == "reorder"]
-        regular = diversify([row for row in rows if row["recommendation_type"] != "reorder"],
-                            self._row_category, SUGGESTION_DIVERSITY_DECAY, top_n)
+        available = self._available(pharmacy_id)
+        disliked = self._disliked(pharmacy_id)
+        reminders = self.engine.reminders(pharmacy_id, REMINDER_LIMIT, available, exclude=disliked)
+        rows = self.engine.homepage(pharmacy_id, 2 * top_n, available, without_cycle=True,
+                                    exclude=disliked | {r["product_id"] for r in reminders})
+        regular = diversify(rows, self._row_category, SUGGESTION_DIVERSITY_DECAY, top_n)
         return {"items": self._views(pharmacy_id, reminders + regular)}
 
-    # Catalog category of an engine row's selected product.
+    # Catalog category of an engine row's product.
     def _row_category(self, row):
-        return self.catalog.get(row["selected_product_id"], {}).get("category", OTHER_CATEGORY)
+        return self.catalog.get(row["product_id"], {}).get("category", OTHER_CATEGORY)
 
-    # Basket suggestions, each tagged with the page section it belongs to.
+    # Basket suggestions: the due reminders not in the basket, then up to top_n
+    # additions, each tagged with the page section it belongs to.
     def cross_sell(self, pharmacy_id, basket, top_n=12):
-        rows = self.recommender.cross_selling_recommend_products(
-            pharmacy_id, [int(product) for product in basket], top_n=top_n)
-        return {"items": self._views(pharmacy_id, rows, CROSS_SELL_SECTIONS)}
+        basket = [int(product) for product in basket]
+        available = self._available(pharmacy_id)
+        disliked = self._disliked(pharmacy_id)
+        reminders = self.engine.reminders(pharmacy_id, REMINDER_LIMIT, available,
+                                          exclude=disliked | set(basket))
+        rows = self.engine.cross_sell(pharmacy_id, basket, top_n, available,
+                                      exclude=disliked | {r["product_id"] for r in reminders})
+        return {"items": self._views(pharmacy_id, reminders + rows, sectioned=True)}
 
-    # Due reorder reminders only.
+    # The reorder page, one list: the due reminders and the other products the
+    # pharmacy buys on a cycle that are due soon or became due recently, the
+    # longest overdue first.
     def reorders(self, pharmacy_id):
-        rows = self.homepage.reorder.recommend(pharmacy_id, limit=REORDER_PAGE_REMINDERS)
+        available = self._available(pharmacy_id)
+        disliked = self._disliked(pharmacy_id)
+        rows = self.engine.reminders(pharmacy_id, REORDER_PAGE_REMINDERS, available, exclude=disliked)
+        rows += self.engine.upcoming(pharmacy_id, available=available,
+                                     exclude=disliked | {r["product_id"] for r in rows})
+        for row in rows:
+            row["recommendation_type"] = "reorder"
+        rows.sort(key=lambda row: (row["days_until_due"], -row["score"]))
         return {"items": self._views(pharmacy_id, rows)}
+
+    # ------------------------------------------------------------------
+    # Feedback
+    # ------------------------------------------------------------------
+
+    # Store the website's events of one pharmacy (see feedback.EVENTS) and
+    # return how many were stored.
+    def record_events(self, pharmacy_id, events):
+        if self.feedback is None:
+            return {"stored": 0}
+        return {"stored": self.feedback.record(pharmacy_id, events)}
+
+    # The pharmacy's current votes, {product ID: "like" or "dislike"}.
+    def votes(self, pharmacy_id):
+        votes = self.feedback.votes(pharmacy_id) if self.feedback is not None else {}
+        return {"items": {str(product): vote for product, vote in votes.items()}}
 
     # ------------------------------------------------------------------
     # History, trends and rules
@@ -626,7 +758,7 @@ class RecommendationService:
     # generics whose share grew most. Hidden when too few neighbors are active
     # for the shares to stay anonymous.
     def nearby_trends(self, pharmacy_id, top_n=10, scope="all"):
-        neighbors = self.ctx.neighbor_dict.get(pharmacy_id, [])
+        neighbors = self.site.neighbor_dict.get(pharmacy_id, [])
         active = [n for n in neighbors if n in self._recent]
         result = {
             "radiusKm": NEIGHBOR_RADIUS_KM,
@@ -656,7 +788,8 @@ class RecommendationService:
 
         buyers, days, area_days = totals(self._recent, "generics")
         _, before, before_days = totals(self._previous, "generics")
-        own_ever = self.ctx.pharmacy_history.get(pharmacy_id, set())
+        own_rows = self._pharmacy_sales(pharmacy_id)
+        own_ever = set(own_rows["Generic_ID"].dropna())
         own = self._recent.get(pharmacy_id, {"generics": {}, "days": 0})
         order = sorted(days, key=lambda key: (-days[key], -buyers[key], str(key)))
         result["counts"] = {"all": len(order),
@@ -665,7 +798,7 @@ class RecommendationService:
 
         # One trend row for a generic, or None when none of its products can be offered.
         def row(generic_id):
-            product = self.ctx.product_graph_ranker.select_product(pharmacy_id, generic_id)
+            product = self._select_product(pharmacy_id, generic_id, own_rows)
             if product is None:
                 return None
             shares = self._trend_shares(buyers[generic_id], len(active), days[generic_id], area_days)
@@ -680,7 +813,7 @@ class RecommendationService:
                 "yourOrderPercent": own_percent,
                 # The pharmacy orders it in less than half as many of its orders as the area.
                 "belowArea": generic_id in own_ever and own_percent < shares["orderPercent"] / 2,
-                "product": self.product_view(product["selected_product_id"], pharmacy_id),
+                "product": self.product_view(product, pharmacy_id),
             }
 
         keep = {"all": lambda g: True, "bought": lambda g: g in own_ever,
@@ -717,6 +850,18 @@ class RecommendationService:
                 item["barPercent"] = round(100 * item["orderPercent"] / top)
         return result
 
+    # The product shown for a generic in the trends: of its products in stock
+    # for the pharmacy, the one the pharmacy bought most (own_rows are its
+    # sales rows), else the most popular; None when none is in stock.
+    def _select_product(self, pharmacy_id, generic_id, own_rows):
+        available = self._available(pharmacy_id)
+        products = [p for p in self.site.generic_to_products.get(generic_id, [])
+                    if available is None or available(p)]
+        if not products:
+            return None
+        bought = own_rows["ProductMain_ID"].value_counts()
+        return max(products, key=lambda p: (bought.get(p, 0), self._popularity.get(p, 0), -p))
+
     # Change of a share of the area's order days against the window before:
     # "growthPercent" (None when it was not bought before) and "isNew".
     @staticmethod
@@ -739,7 +884,7 @@ class RecommendationService:
 
     # Strongest association rules between generic groups, with readable names.
     def rules(self, limit=50, min_lift=0.0):
-        rules = [rule for rule in self.ctx.rules_list if rule["lift"] >= min_lift]
+        rules = [rule for rule in self.site.rules_list if rule["lift"] >= min_lift]
         rules.sort(key=lambda rule: (-rule["lift"], -rule["confidence"]))
 
         # Name and ID of each generic in a rule side.

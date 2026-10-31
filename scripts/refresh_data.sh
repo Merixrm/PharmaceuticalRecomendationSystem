@@ -87,8 +87,8 @@ log "Exporting the data (read-only) ..."
 if [[ -n "$export_command" ]]; then
     bash -c "$export_command"
 else
-    MPLBACKEND=Agg "$python" src/db_export.py --incremental
-    MPLBACKEND=Agg "$python" src/db_export.py --review
+    "$python" src/db_export.py --incremental
+    "$python" src/db_export.py --review
 fi
 
 log "Restarting the API: $restart"

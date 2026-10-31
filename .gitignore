@@ -10,6 +10,7 @@
 # generated generic mapping is ignored as well.
 # ----------------------------------------------------------------------
 /Data/*.csv
+/Data/*.sqlite*
 /Data/generic_mapping.json
 # Temporary file written while the generic mapping is saved atomically.
 /Data/*.tmp
@@ -80,3 +81,6 @@ Thumbs.db
 # Runtime logs
 # ----------------------------------------------------------------------
 *.log
+
+# Files handed to the server admin (contains .env with the DB password).
+/server-package/

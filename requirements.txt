@@ -15,16 +15,14 @@
 # Data loading, cleaning, temporal splitting and all tabular processing.
 pandas==3.0.5
 
-# Numeric operations: rule scores, reorder decay, ranking metrics (NDCG).
+# Numeric operations: scores, sparse matrices, ranking metrics (NDCG).
 numpy==2.5.3
 
-# Charts shown during exploratory data analysis in main.py.
-matplotlib==3.11.1
-
-# BallTree with haversine distance to find pharmacies within 1 km.
+# BallTree for pharmacies within 1 km, NMF personas, TF-IDF and the
+# gradient-boosted purchase and basket models.
 scikit-learn==1.9.0
 
-# FP-Growth frequent itemsets, association rules and TransactionEncoder.
+# FP-Growth frequent itemsets: multi-item basket rules and the generic rules page.
 mlxtend==0.25.0
 
 # Web API (api.py): HTTP framework and ASGI server.

@@ -1,7 +1,7 @@
 """Serve the recommendation engine over HTTP for the web front-end (web-base44).
 
 Run from the project root:
-    MPLBACKEND=Agg ./myenv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
+    ./myenv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
 
 The model is built in a background thread when the server starts (about two
 minutes on the full data). Until it is ready, /rec-api/health reports
@@ -56,6 +56,22 @@ class ModelState:
 class BasketRequest(BaseModel):
     products: list[int] = Field(default_factory=list, max_length=500)
     top_n: int = Field(default=12, ge=0, le=50)
+
+
+# One user action on a suggestion, sent by the website (see src/feedback.py).
+class Event(BaseModel):
+    type: str = Field(pattern="^(impression|click|add_to_cart|like|dislike|clear)$")
+    productId: int
+    page: str | None = Field(default=None, max_length=40)
+    recommendationType: str | None = Field(default=None, max_length=20)
+    rank: int | None = None
+    score: float | None = None
+    reasons: list[str] = Field(default_factory=list, max_length=10)
+
+
+# A batch of events of one pharmacy.
+class EventBatch(BaseModel):
+    events: list[Event] = Field(default_factory=list, max_length=200)
 
 
 # Create the application; tests pass their own factory and load synchronously.
@@ -131,6 +147,19 @@ def create_app(service_factory=RecommendationService.build, background=True):
     @router.get("/pharmacies/{pharmacy_id}/reorders")
     def reorders(pharmacy_id: int):
         return pharmacy_service(pharmacy_id).reorders(pharmacy_id)
+
+    # Events and votes are stored in the local feedback file, never in the
+    # sales database.
+    @router.post("/pharmacies/{pharmacy_id}/events")
+    def events(pharmacy_id: int, batch: EventBatch):
+        return pharmacy_service(pharmacy_id).record_events(pharmacy_id, [
+            {"event": e.type, "product_id": e.productId, "page": e.page,
+             "recommendation_type": e.recommendationType, "rank": e.rank, "score": e.score,
+             "reasons": e.reasons} for e in batch.events])
+
+    @router.get("/pharmacies/{pharmacy_id}/votes")
+    def votes(pharmacy_id: int):
+        return pharmacy_service(pharmacy_id).votes(pharmacy_id)
 
     @router.get("/pharmacies/{pharmacy_id}/history")
     def history(pharmacy_id: int, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):

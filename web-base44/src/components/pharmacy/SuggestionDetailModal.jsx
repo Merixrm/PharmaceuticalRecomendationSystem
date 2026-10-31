@@ -1,29 +1,22 @@
 import React from "react";
-import { X, Check } from "lucide-react";
+import { X } from "lucide-react";
 import ProductImage from "@/components/ProductImage";
 import { reasonDetails, suggestionLevels } from "@/lib/recommendation-labels";
 import { formatPrice, toFa } from "@/lib/format";
 
-// Product-choice features from the engine (each 0-100, relative to the other
-// products of the same generic group).
-const factorLabels = {
-  you: "ترجیح شما",
-  recent: "ترجیح اخیر",
-  local: "محبوبیت محلی",
-  overall: "محبوبیت کلی",
-};
-
-function FactorBar({ label, value, color }) {
+// Each reason's share of the suggestion's score, as returned by the API
+// (reasonDetails: [{ code, text, percent }], most important first).
+function ReasonBar({ text, percent }) {
   return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-xs">
-        <span className="text-muted-foreground">{label}</span>
-        <span className="font-bold text-foreground">{toFa(value)}٪</span>
+    <li className="rounded-xl bg-accent/40 px-3 py-2">
+      <p className="text-xs leading-6 text-accent-foreground">{text}</p>
+      <div className="mt-1.5 flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+          <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${percent}%` }} />
+        </div>
+        <span className="text-[11px] font-bold text-foreground">{toFa(percent)}٪</span>
       </div>
-      <div className="h-2 overflow-hidden rounded-full bg-muted">
-        <div className="h-full rounded-full transition-all duration-500" style={{ width: `${value}%`, background: color }} />
-      </div>
-    </div>
+    </li>
   );
 }
 
@@ -31,7 +24,8 @@ export default function SuggestionDetailModal({ suggestion, onClose }) {
   if (!suggestion) return null;
   const { product } = suggestion;
   const level = suggestionLevels[suggestion.level] || suggestionLevels.recommended;
-  const detailPoints = suggestion.reasons.filter((key) => reasonDetails[key]);
+  const details = suggestion.reasonDetails
+    ?? suggestion.reasons.filter((key) => reasonDetails[key]).map((key) => ({ code: key, text: reasonDetails[key], percent: null }));
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog">
@@ -61,26 +55,15 @@ export default function SuggestionDetailModal({ suggestion, onClose }) {
         <div className="mt-4">
           <h5 className="mb-2 text-sm font-bold text-foreground">دلیل‌های پیشنهاد</h5>
           <ul className="space-y-2">
-            {detailPoints.map((key) => (
-              <li key={key} className="flex items-start gap-2 rounded-xl bg-accent/40 px-3 py-2 text-xs leading-6 text-accent-foreground">
-                <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                {reasonDetails[key]}
-              </li>
+            {details.map((d) => (
+              d.percent === null
+                ? <li key={d.code} className="rounded-xl bg-accent/40 px-3 py-2 text-xs leading-6 text-accent-foreground">{d.text}</li>
+                : <ReasonBar key={d.code} text={d.text} percent={d.percent} />
             ))}
           </ul>
-        </div>
-
-        <div className="mt-5">
-          <h5 className="mb-3 text-sm font-bold text-foreground">فاکتورهای انتخاب این محصول</h5>
-          <div className="space-y-3">
-            <FactorBar label={factorLabels.you} value={suggestion.factors.you} color="#0d9488" />
-            <FactorBar label={factorLabels.recent} value={suggestion.factors.recent} color="#2563eb" />
-            <FactorBar label={factorLabels.local} value={suggestion.factors.local} color="#9333ea" />
-            <FactorBar label={factorLabels.overall} value={suggestion.factors.overall} color="#ea580c" />
-          </div>
           <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
-            ابتدا گروه دارویی بر اساس سابقه خرید شما، داروخانه‌های نزدیک و محبوبیت کلی انتخاب می‌شود؛ سپس از میان محصولات آن گروه،
-            محصولی با بیشترین امتیاز در این فاکتورها نمایش داده می‌شود. درصدها نسبت به سایر محصولات همان گروه است.
+            درصدها سهم هر دلیل در امتیاز این پیشنهاد است. مدل از سابقه خرید شما، داروخانه‌های با الگوی خرید مشابه،
+            داروخانه‌های نزدیک، محبوبیت کلی و فصل یاد می‌گیرد و دلیل‌ها همان عواملی هستند که بیشترین اثر را داشته‌اند.
           </p>
         </div>
       </div>

@@ -8,6 +8,7 @@ import CategorySelect, { categoryOptions } from "@/components/CategorySelect";
 import { useSuggestions } from "@/api/recommender";
 import { usePharmacyId } from "@/lib/pharmacy-context";
 import { toFa } from "@/lib/format";
+import { useImpressions } from "@/lib/feedback";
 
 const filters = [
   { value: "all", label: "همه" },
@@ -32,6 +33,7 @@ export default function Suggestions() {
   const regular = suggestions.data?.items.filter((s) => s.type === "regular") ?? [];
   const byLevel = filter === "all" ? regular : regular.filter((s) => s.level === filter);
   const list = category ? byLevel.filter((s) => (s.product.category || "سایر") === category) : byLevel;
+  useImpressions(pharmacyId, list.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), "suggestions");
 
   return (
     <div className="space-y-6">

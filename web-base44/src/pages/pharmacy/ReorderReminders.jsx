@@ -7,6 +7,7 @@ import CategorySelect, { categoryOptions } from "@/components/CategorySelect";
 import { useReorders } from "@/api/recommender";
 import { usePharmacyId } from "@/lib/pharmacy-context";
 import { toFa } from "@/lib/format";
+import { useImpressions } from "@/lib/feedback";
 
 const filters = [
   { value: "all", label: "همه" },
@@ -27,6 +28,7 @@ export default function ReorderReminders() {
     filter === "all" ? true : filter === "overdue" ? r.overdueDays > 0 : r.overdueDays === 0
   );
   const list = category ? byTiming.filter((r) => (r.product.category || "سایر") === category) : byTiming;
+  useImpressions(pharmacyId, list.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), "reorder");
 
   return (
     <div className="space-y-6">
@@ -35,7 +37,7 @@ export default function ReorderReminders() {
           <RotateCw className="h-6 w-6 text-primary" /> یادآوری سفارش مجدد
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {toFa(list.length)} قلم بر اساس الگوی خرید شما زمان سفارش مجددشان فرا رسیده است.
+          {toFa(list.length)} قلم که مرتب سفارش می‌دهید و زمان سفارش مجددشان رسیده یا تا دو هفته آینده می‌رسد.
         </p>
       </div>
 
@@ -65,7 +67,7 @@ export default function ReorderReminders() {
       <ApiState
         query={reorders}
         isEmpty={() => list.length === 0}
-        emptyText="در حال حاضر یادآوری سررسیدشده‌ای ندارید. یادآوری فقط برای گروه‌هایی ساخته می‌شود که فاصله خریدشان منظم است."
+        emptyText="در حال حاضر یادآوری سررسیدشده‌ای ندارید. یادآوری فقط برای محصولاتی ساخته می‌شود که مرتب سفارش می‌دهید."
       >
         {() => (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

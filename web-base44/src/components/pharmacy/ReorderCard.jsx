@@ -5,18 +5,26 @@ import ProductImage from "@/components/ProductImage";
 import QuantitySelector from "@/components/QuantitySelector";
 import { formatDate, formatInterval, formatPrice, toFa } from "@/lib/format";
 import { useCart } from "@/lib/cart-context";
+import { logEvent } from "@/lib/feedback";
+import { usePharmacyId } from "@/lib/pharmacy-context";
+import VoteButtons from "@/components/pharmacy/VoteButtons";
 
 // A due reorder reminder from the API (type "reorder").
-export default function ReorderCard({ reminder }) {
+export default function ReorderCard({ reminder, page = "reorder" }) {
   const [qty, setQty] = useState(1);
   const cart = useCart();
+  const { pharmacyId } = usePharmacyId();
   const { product } = reminder;
   const inCart = cart.items.some((i) => i.productId === product.id);
   const overdue = reminder.overdueDays > 0;
-  const note = overdue
+  // A product that is not due yet (due within the next two weeks).
+  const soon = reminder.daysUntilDue > 0;
+  const note = soon
+    ? `حدوداً ${toFa(reminder.daysUntilDue)} روز دیگر زمان سفارش این محصول است`
+    : overdue
     ? `زمان سفارش مجدد این قلم ${toFa(reminder.overdueDays)} روز پیش بوده است`
     : formatInterval(reminder.intervalDays)
-      ? `این گروه دارویی معمولاً هر ${formatInterval(reminder.intervalDays)} یک‌بار سفارش داده می‌شود`
+      ? `این محصول را معمولاً هر ${formatInterval(reminder.intervalDays)} یک‌بار سفارش می‌دهید`
       : "به احتمال زیاد این قلم را در یک ماه آینده دوباره سفارش می‌دهید";
 
   return (
@@ -27,9 +35,10 @@ export default function ReorderCard({ reminder }) {
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-1.5">
+            <span className="ms-auto order-last"><VoteButtons suggestion={reminder} page={page} size="sm" /></span>
             <RotateCw className={cn("h-4 w-4", overdue ? "text-amber-500" : "text-primary")} />
             <span className={cn("text-xs font-bold", overdue ? "text-amber-600" : "text-primary")}>
-              {overdue ? `${toFa(reminder.overdueDays)} روز تأخیر` : "زمان سفارش مجدد"}
+              {soon ? `${toFa(reminder.daysUntilDue)} روز دیگر` : overdue ? `${toFa(reminder.overdueDays)} روز تأخیر` : "زمان سفارش مجدد"}
             </span>
           </div>
           <h3 className="mt-1.5 line-clamp-1 text-sm font-bold text-foreground">{product.name}</h3>
@@ -67,7 +76,10 @@ export default function ReorderCard({ reminder }) {
       <div className="mt-3 flex items-center gap-2">
         <QuantitySelector value={qty} onChange={setQty} size="sm" min={1} max={product.stock || 999} />
         <button
-          onClick={() => cart.addItem(product, qty)}
+          onClick={() => {
+            cart.addItem(product, qty);
+            logEvent(pharmacyId, reminder, "add_to_cart", page);
+          }}
           className={cn(
             "flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-bold transition",
             inCart ? "bg-emerald-50 text-emerald-700" : "bg-primary text-primary-foreground hover:opacity-90"

@@ -61,6 +61,10 @@ export const recApi = {
       body: JSON.stringify({ products, top_n: topN }),
     }),
   reorders: (id) => request(`/pharmacies/${id}/reorders`),
+  // Feedback events (see src/lib/feedback.js) and the pharmacy's votes.
+  events: (id, events) =>
+    request(`/pharmacies/${id}/events`, { method: "POST", body: JSON.stringify({ events }) }),
+  votes: (id) => request(`/pharmacies/${id}/votes`),
   history: (id, limit = 20, offset = 0) => request(`/pharmacies/${id}/history?${qs({ limit, offset })}`),
   // scope: "all", "bought" (generics the pharmacy bought) or "not_bought".
   nearbyTrends: (id, topN = 10, scope = "all") =>

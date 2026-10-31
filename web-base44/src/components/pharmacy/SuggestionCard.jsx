@@ -6,6 +6,9 @@ import QuantitySelector from "@/components/QuantitySelector";
 import { suggestionReasons, suggestionLevels } from "@/lib/recommendation-labels";
 import { formatPrice, toFa } from "@/lib/format";
 import { useCart } from "@/lib/cart-context";
+import { logEvent } from "@/lib/feedback";
+import { usePharmacyId } from "@/lib/pharmacy-context";
+import VoteButtons from "@/components/pharmacy/VoteButtons";
 
 // Stock line; nothing is shown when the catalog has no stock figure.
 export function StockLabel({ stock }) {
@@ -17,15 +20,24 @@ export function StockLabel({ stock }) {
   );
 }
 
-export default function SuggestionCard({ suggestion, onShowDetails, compact = false }) {
+// page names the page the card is on, for the feedback log.
+export default function SuggestionCard({ suggestion, onShowDetails, compact = false, page = "suggestions" }) {
   const [qty, setQty] = useState(1);
   const [open, setOpen] = useState(false);
   const cart = useCart();
+  const { pharmacyId } = usePharmacyId();
   const { product } = suggestion;
   const level = suggestionLevels[suggestion.level] || suggestionLevels.recommended;
   const inCart = cart.items.some((i) => i.productId === product.id);
 
-  const handleAdd = () => cart.addItem(product, qty);
+  const handleAdd = () => {
+    cart.addItem(product, qty);
+    logEvent(pharmacyId, suggestion, "add_to_cart", page);
+  };
+  const showDetails = () => {
+    logEvent(pharmacyId, suggestion, "click", page);
+    onShowDetails?.(suggestion);
+  };
 
   return (
     <div className="flex flex-col rounded-2xl border border-border bg-card p-4 shadow-soft transition hover:shadow-card">
@@ -41,13 +53,16 @@ export default function SuggestionCard({ suggestion, onShowDetails, compact = fa
             >
               {level.label}
             </span>
-            <button
-              onClick={() => onShowDetails?.(suggestion)}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-primary"
-              aria-label="چرا پیشنهاد شده؟"
-            >
-              <Info className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <VoteButtons suggestion={suggestion} page={page} size="sm" />
+              <button
+                onClick={showDetails}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-primary"
+                aria-label="چرا پیشنهاد شده؟"
+              >
+                <Info className="h-4 w-4" />
+              </button>
+            </div>
           </div>
           <h3 className="mt-1.5 line-clamp-1 text-sm font-bold text-foreground">{product.name}</h3>
           {product.generic && <p className="mt-0.5 text-xs text-muted-foreground">{product.generic}</p>}
@@ -63,12 +78,15 @@ export default function SuggestionCard({ suggestion, onShowDetails, compact = fa
         <>
           <div className="mt-3 rounded-xl bg-accent/50 px-3 py-2">
             <p className="text-xs leading-6 text-accent-foreground">
-              {suggestionReasons[suggestion.reasons[0]]}
+              {suggestion.reasonTexts?.[0] ?? suggestionReasons[suggestion.reasons[0]]}
             </p>
           </div>
 
           <button
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              if (!open) logEvent(pharmacyId, suggestion, "click", page);
+              setOpen((v) => !v);
+            }}
             className="mt-2 flex items-center justify-between rounded-xl px-2 py-1.5 text-xs font-semibold text-muted-foreground transition hover:text-primary"
           >
             چرا این محصول پیشنهاد شده؟
@@ -76,10 +94,10 @@ export default function SuggestionCard({ suggestion, onShowDetails, compact = fa
           </button>
           {open && (
             <ul className="mt-1 space-y-1.5 animate-fade-in">
-              {suggestion.reasons.map((r) => (
-                <li key={r} className="flex items-start gap-2 text-xs text-muted-foreground">
+              {(suggestion.reasonTexts ?? suggestion.reasons.map((r) => suggestionReasons[r])).map((text) => (
+                <li key={text} className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-                  {suggestionReasons[r]}
+                  {text}
                 </li>
               ))}
             </ul>
