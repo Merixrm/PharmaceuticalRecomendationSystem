@@ -378,12 +378,13 @@ Both images are built on one machine, pushed to the registry and pulled on the s
 | [`docker-compose.yml`](docker-compose.yml) | The `api` and `web` services: image names and tags, data volume, host port, restart policy |
 | [`.env.example`](.env.example) | Template for the `.env` settings file |
 | [`Dockerfile.api`](Dockerfile.api) | Python image that runs `uvicorn api:app` |
-| [`.dockerignore`](.dockerignore) | Lets only `api.py`, `src/` and `requirements.txt` into the API image |
+| [`constraints.txt`](constraints.txt) | Exact version of every installed package, dependencies included, so every image build gets the same set |
+| [`.dockerignore`](.dockerignore) | Lets only `api.py`, `src/`, `requirements.txt` and `constraints.txt` into the API image |
 | [`web-base44/Dockerfile`](web-base44/Dockerfile) | Two-stage build: Node builds `dist/`, nginx serves it |
 | [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
 
-The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
+The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. `Data/` is mounted read-write: the API keeps the users' likes, dislikes and clicks there, in `Data/feedback.sqlite`. Unlike the other files it cannot be rebuilt from the sales database, so include it in the server's backups and never delete it when refreshing the data. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
 
 ### Settings (`.env`)
 
@@ -395,8 +396,10 @@ cp .env.example .env    # then edit the values
 
 | Variable in `.env` | Example | Meaning |
 | --- | --- | --- |
-| `IMAGE_TAG` | `1.1.0` | Version of the image to build, push and run. Required. Use a new value for every build that changes the website |
+| `IMAGE_TAG` | `1.2.0` | Version of the images to build, push and run. Required. Use a new value for every build that changes the code |
 | `WEB_PORT` | `80` | Host port the website is published on |
+| `TZ` | `Asia/Tehran` | Time zone of the API container; the sales dates are local times |
+| `PIP_INDEX_URL` | official PyPI | Python package index of the API image build; only for networks that block PyPI's file host |
 
 Both machines must be logged in to the registry:
 
@@ -413,7 +416,7 @@ docker compose build
 docker compose push
 ```
 
-The build downloads the `node:22-slim`, `nginx:stable-alpine` and `python:3.12-slim` base images from Docker Hub, the npm packages from the npm registry and the Python packages from PyPI, so the build machine needs access to all three. The server only pulls the finished images, so it doesn't need them.
+The build downloads the `node:22-slim`, `nginx:stable-alpine` and `python:3.12-slim` base images from Docker Hub, the npm packages from the npm registry and the Python packages from PyPI (`pypi.org` **and** `files.pythonhosted.org`, where the package files are), so the build machine needs access to all of them. The server only pulls the finished images, so it doesn't need them. If a network blocks `files.pythonhosted.org`, set `PIP_INDEX_URL` in `.env` to a PyPI mirror (see `.env.example`); the pinned versions are the same, and the package files of the mirror named there were compared with the hashes PyPI publishes (all 44 identical).
 
 To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about 11-13 minutes after start.
 
@@ -427,7 +430,7 @@ cd pharmaceuticalrecomendationsystem
 cp .env.example .env         # set IMAGE_TAG to the pushed version, and WEB_PORT
 scripts/refresh_data.sh      # first export into Data/ (see "Keep the data current on the server")
 docker compose up -d         # pulls the images and starts the API and the website
-docker compose ps            # web becomes "healthy" in ~30 s, api in ~5 minutes
+docker compose ps            # web becomes "healthy" in ~30 s, api in ~13 minutes
 sudo systemctl enable docker # start Docker, and so the services, after a reboot
 ```
 
