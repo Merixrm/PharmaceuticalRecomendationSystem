@@ -21,7 +21,7 @@ from config import (
     TREND_RISING_MIN_SHARE,
     TREND_WINDOW_DAYS,
 )
-from data_source import load_data
+from data_source import data_source, load_data
 from engine import ProductEngine
 from feedback import FeedbackStore
 from site_data import load_site_data
@@ -217,6 +217,7 @@ class RecommendationService:
         self.catalog = catalog or {}
         self.profiles = profiles or {}
         self.build_seconds = build_seconds
+        self.data_source = None
 
         self._stock = stock or {}
         self._stock_total = {}
@@ -259,8 +260,10 @@ class RecommendationService:
     def build(cls, source=None, *, verbose=False, feedback_path=FEEDBACK_DB):
         started = time.monotonic()
         feedback = FeedbackStore(feedback_path)
+        origin = "given"
         if source is None:
-            source = load_data(log=print if verbose else (lambda _message: None))
+            origin = data_source()
+            source = load_data(origin, log=print if verbose else (lambda _message: None))
         # Loading prints progress tables; keep them out of server logs.
         output = contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO())
         with output:
@@ -274,6 +277,7 @@ class RecommendationService:
                       load_pharmacies(source.pharmacies), load_orders(source.orders), engine=engine,
                       feedback=feedback)
         service.build_seconds = round(time.monotonic() - started, 1)
+        service.data_source = origin
         return service
 
     # Name each generic group by its generic name, or by its only product's name.
@@ -345,6 +349,7 @@ class RecommendationService:
             "neighborRadiusKm": NEIGHBOR_RADIUS_KM,
             "trendMinNeighbors": TREND_MIN_NEIGHBORS,
             "buildSeconds": self.build_seconds,
+            "dataSource": self.data_source,   # "database" or "csv": where the data was read
         }
 
     # A pharmacy is known if it is a customer or has sales.

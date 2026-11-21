@@ -105,6 +105,7 @@ class ServiceTests(unittest.TestCase):
         meta = self.assertJson(self.service.meta())
         self.assertEqual(meta['pharmacyCount'], 5)
         self.assertFalse(meta['syntheticGenerics'])
+        self.assertEqual(meta['dataSource'], 'given')   # tables passed in, not read
         self.assertEqual(meta['currency'], 'toman')
 
         pharmacy = self.assertJson(self.service.pharmacy(10))

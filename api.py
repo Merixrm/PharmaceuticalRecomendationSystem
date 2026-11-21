@@ -52,7 +52,8 @@ class ModelState:
             try:
                 self.service = factory()
                 self.status, self.error = "ready", None
-                logger.info("Recommendation model ready.")
+                logger.info("Recommendation model ready (data source: %s).",
+                            getattr(self.service, "data_source", None))
                 return
             except DatabaseUnavailable as error:
                 logger.error("The database can't be reached: %s", error)

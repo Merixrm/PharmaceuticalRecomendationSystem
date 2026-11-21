@@ -115,8 +115,8 @@ def _required(path, **options):
 # Read the tables from csv_dir as a SourceData. The generic groups are
 # computed from the catalog's codes and the current overrides, as when
 # reading the database.
-def load_csv(csv_dir=CSV_DIR, overrides_path=GENERIC_OVERRIDES_CSV, log=print):
-    csv_dir = Path(csv_dir)
+def load_csv(csv_dir=None, overrides_path=GENERIC_OVERRIDES_CSV, log=print):
+    csv_dir = Path(csv_dir if csv_dir is not None else CSV_DIR)
     log(f"Reading the CSV files in {csv_dir} ...")
     customers = _required(csv_dir / FILES["customers"])
     customers["MainAccount_ID"] = customers["MainAccount_ID"].astype("int64")
@@ -133,6 +133,8 @@ def load_csv(csv_dir=CSV_DIR, overrides_path=GENERIC_OVERRIDES_CSV, log=print):
     mapping = {}
     if products is not None:
         products["ProductMain_ID"] = products["ProductMain_ID"].astype("int64")
+        if "generic_code" not in products:
+            products["generic_code"] = None   # every product a group of its own
         for column in ("is_active", "is_deleted"):
             products[column] = products[column].fillna(False).astype(bool)
         for column in ("price_toman", "consumer_price_toman"):
