@@ -200,8 +200,8 @@ if __name__ == "__main__":
     import contextlib
     import io
 
-    from config import PRODUCTS_CSV
     from data_preparation import load_and_merge, temporal_split
+    from data_source import load_data
     from engine import ProductEngine
     from geospatial import build_neighbor_dict, build_pharmacy_locations
     from products import load_blocked_products
@@ -214,11 +214,13 @@ if __name__ == "__main__":
     parser.add_argument("--window", type=int, default=30,
                         help="Days after the cutoff in which a reorder product must be bought.")
     args = parser.parse_args()
+    source = load_data()
     with contextlib.redirect_stdout(io.StringIO()):
-        customers, _, _, merged = load_and_merge()
+        customers, _, _, merged = load_and_merge(source.customers, source.sales)
         train, test, _ = temporal_split(merged)
         neighbors = build_neighbor_dict(build_pharmacy_locations(customers))
-    allowed = set(merged["ProductMain_ID"].unique()) - load_blocked_products(PRODUCTS_CSV)
+    allowed = set(merged["ProductMain_ID"].unique()) - load_blocked_products(source.products)
+    del source
     del merged
     engine = ProductEngine(train, neighbors, allowed)
     result = evaluate(engine, train, test, args.top_n, args.max_cases, args.window)

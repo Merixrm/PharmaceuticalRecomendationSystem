@@ -2,28 +2,24 @@
 
 import pandas as pd
 
-from config import CUSTOMERS_CSV, SALES_COLUMNS, SALES_CSV, TEMPORAL_SPLIT_RATIO
+from config import TEMPORAL_SPLIT_RATIO
 
 
 # ======================================================================
 # Section 1 - Data Loading
 # ======================================================================
 
-# Read pharmacy records and remove unused customer columns.
-def load_customers(path=CUSTOMERS_CSV):
-    customers = pd.read_csv(path)
-    customers = customers.drop("CompanyType_ID", axis=1)
-    customers = customers.drop("DepID", axis=1)
-    return customers
+# Remove the unused columns of the pharmacy records (read by src/database.py).
+def load_customers(customers):
+    return customers.drop(columns=["CompanyType_ID", "DepID"], errors="ignore")
 
 
-# Read the headerless sales CSV and discard rows with invalid dates.
-def load_sales(path=SALES_CSV):
-    sales = pd.read_csv(
-        path,
-        header=None,
-        names=SALES_COLUMNS,
-    )
+# Return the sales lines (read by src/database.py) without rows with invalid
+# dates; the large table is only copied when its dates need fixing.
+def load_sales(sales):
+    if pd.api.types.is_datetime64_any_dtype(sales["CreateDate"]) and not sales["CreateDate"].isna().any():
+        return sales
+    sales = sales.copy()
     sales["CreateDate"] = pd.to_datetime(sales["CreateDate"], errors="coerce")
     invalid_dates = sales["CreateDate"].isna().sum()
     if invalid_dates > 0:
@@ -33,9 +29,9 @@ def load_sales(path=SALES_CSV):
 
 
 # Clean sales and attach customer details with a many-to-one join.
-def load_and_merge(path_customers=CUSTOMERS_CSV, path_sales=SALES_CSV):
-    customers = load_customers(path_customers)
-    sales = load_sales(path_sales)
+def load_and_merge(customers, sales):
+    customers = load_customers(customers)
+    sales = load_sales(sales)
 
     sales_clean = clean_sales(sales)
 

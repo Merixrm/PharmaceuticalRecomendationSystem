@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # ======================================================================
-# Refresh the data from the sales database and restart the API.
+# Rebuild the model on the current data of the sales database.
 #
+# DATA_SOURCE (.env) says where the API reads its data when it builds the
+# model: "database" (default) straight from the database, "csv" from the CSV
+# files in Data/. This script restarts the API so that it reads current data.
 # Meant to run unattended (cron), for example every night:
 #   30 3 * * * cd /path/to/project && scripts/refresh_data.sh >> refresh.log 2>&1
 #
 # 1. Opens the SSH tunnel to the database when DB_SSH_TUNNEL is set in .env
 #    and the database port is not open yet (key-based login: cron can't
-#    type a password), and closes it again at the end.
-# 2. Runs the incremental export (src/db_export.py --incremental): read-only
-#    queries; only the last EXPORT_OVERLAP_DAYS of sales and orders are read
-#    again. It also regroups the products and rewrites the review list.
-#    With REFRESH_EXPORT_COMMAND set (on a Docker server:
-#    "docker compose run --rm refresh"), that command runs the export instead
-#    of the local Python.
+#    type a password).
+# 2. With DATA_SOURCE=csv only: writes the CSV files from the database
+#    (src/database.py --save-csv, read-only queries; with REFRESH_EXPORT_COMMAND
+#    set, e.g. "docker compose run --rm refresh" on a Docker server, that
+#    command instead of REFRESH_PYTHON).
 # 3. Restarts the API with REFRESH_RESTART_COMMAND from .env (default
-#    "docker compose restart api"), so the model is rebuilt on the new data.
+#    "docker compose restart api"); the new process reads the database.
+# 4. Waits until REFRESH_HEALTH_URL reports the model "ready" (or "error"),
+#    at most REFRESH_WAIT_MINUTES, so that a tunnel opened in step 1 stays
+#    open while the API reads; then closes that tunnel again.
 #
 # Only one run at a time: a second run while one is busy exits at once.
 # ======================================================================
@@ -37,7 +41,7 @@ log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 # Is something listening on host:port?
 port_open() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
 
-# A fresh clone has no Data/ yet: the first export creates its files in it.
+# Data/ holds the lock (and the API's feedback log).
 mkdir -p Data
 exec 9>"Data/.refresh.lock"
 if ! flock -n 9; then
@@ -49,11 +53,14 @@ db_host=$(setting DB_HOST 127.0.0.1)
 db_port=$(setting DB_PORT 6033)
 tunnel=$(setting DB_SSH_TUNNEL "")
 restart=$(setting REFRESH_RESTART_COMMAND "docker compose restart api")
+data_source=$(setting DATA_SOURCE database | tr '[:upper:]' '[:lower:]')
 export_command=$(setting REFRESH_EXPORT_COMMAND "")
 python=$(setting REFRESH_PYTHON "")
 if [[ -z "$python" ]]; then
     if [[ -x myenv/bin/python ]]; then python=myenv/bin/python; else python=python3; fi
 fi
+health_url=$(setting REFRESH_HEALTH_URL "http://127.0.0.1:8000/rec-api/health")
+wait_minutes=$(setting REFRESH_WAIT_MINUTES 40)
 
 tunnel_pid=""
 cleanup() {
@@ -85,14 +92,40 @@ if ! port_open "$db_host" "$db_port"; then
     port_open "$db_host" "$db_port" || { log "ERROR: the SSH tunnel did not open in 30 s."; exit 1; }
 fi
 
-log "Exporting the data (read-only) ..."
-if [[ -n "$export_command" ]]; then
-    bash -c "$export_command"
-else
-    "$python" src/db_export.py --incremental
-    "$python" src/db_export.py --review
-fi
+case "$data_source" in
+    database) ;;
+    csv)
+        log "Writing the CSV files from the database (read-only) ..."
+        if [[ -n "$export_command" ]]; then
+            bash -c "$export_command"
+        else
+            "$python" src/database.py --save-csv --review
+        fi
+        ;;
+    *) log "ERROR: DATA_SOURCE must be database or csv, not '$data_source'."; exit 1 ;;
+esac
 
-log "Restarting the API: $restart"
+log "Restarting the API ($data_source): $restart"
 bash -c "$restart"
-log "Done. The website shows the new data once the API has rebuilt the model (about 13 minutes)."
+
+# The model's status ("loading", "ready" or "error"), or "down" while the API
+# does not answer yet.
+status() {
+    curl -fsS --max-time 5 "$health_url" 2>/dev/null \
+        | sed -n 's/.*"status" *: *"\([a-z]*\)".*/\1/p' | grep . || echo down
+}
+
+log "Waiting for the API to read the database and rebuild the model ($health_url) ..."
+deadline=$(( $(date +%s) + wait_minutes * 60 ))
+while :; do
+    state=$(status)
+    case "$state" in
+        ready) log "Done: the model was rebuilt on the current data."; exit 0 ;;
+        error) log "ERROR: the API reports an error; see its log and $health_url."; exit 1 ;;
+    esac
+    if (( $(date +%s) >= deadline )); then
+        log "ERROR: the model was not ready after $wait_minutes minutes (status: $state)."
+        exit 1
+    fi
+    sleep 20
+done

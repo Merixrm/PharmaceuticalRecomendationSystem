@@ -51,7 +51,7 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 ├── docker-compose.yml             # Docker: builds, pushes and runs the API and the website
 ├── .env.example                   # Template for the Docker Compose settings (.env)
 ├── generic_overrides.csv          # Hand-checked corrections of the database's generic groups
-├── scripts/                       # Start the API and website, refresh the data (cron)
+├── scripts/                       # Start the API and website, rebuild the model nightly (cron)
 ├── src/
 │   ├── config.py                  # Data paths and all settings
 │   ├── data_preparation.py        # Loading, cleaning and the temporal split
@@ -66,10 +66,12 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 │   ├── products.py                # Generic groups of the products, blocked products
 │   ├── service.py                 # JSON views of the engine and website data for the API
 │   ├── evaluation.py              # Hold-out evaluation CLI
-│   ├── db_export.py               # Exports the data from the sales database (read-only)
+│   ├── data_source.py             # Picks the data source (DATA_SOURCE: database or csv)
+│   ├── database.py                # Reads the data straight from the sales database (read-only)
+│   ├── csv_store.py               # Writes the tables as CSV files in Data/ and reads them back
 │   └── name_check.py              # Lists products whose name disagrees with their generic group
 ├── tests/                         # Unit tests on small generated data
-├── Data/                          # Exported data and the feedback log (private, not in Git)
+├── Data/                          # Feedback log, review list, CSV files (private, not in Git)
 └── web-base44/                    # Web front-end (Node.js / React), with its Dockerfile
 ```
 
@@ -77,7 +79,7 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 
 - **Python 3.12**
 - The packages in [`requirements.txt`](requirements.txt): `pandas`, `numpy`, `scikit-learn`, `mlxtend`, and `fastapi` / `uvicorn` for the API
-- The private input files described in [Input Data](#input-data), exported from the sales database. Only needed to run the model or the evaluation; the tests don't use them.
+- Read access to the sales database (see [Input Data](#input-data)). Only needed to run the model or the evaluation; the tests don't use it.
 
 ## Installation
 
@@ -108,90 +110,61 @@ The commands in this README call the virtual environment's Python directly, so a
 
 ## Input Data
 
-The files in `Data/` contain confidential customer and sales records, so `.gitignore` keeps them out of Git. They are produced from the company's SQL Server database with `src/db_export.py` (see [Export the data from the database](#export-the-data-from-the-database)). The model reads `Customers.csv`, `SalesResult.csv` and `generic_mapping.json`; the other exported files are for the website.
+The data comes from the company's SQL Server database, read with read-only queries in [`src/database.py`](src/database.py). The `DATA_SOURCE` setting picks how the API gets it each time it builds the model:
 
-### `Data/Customers.csv`
-
-Customer (pharmacy) records **with a header row**. All five columns must be present:
-
-| Column | Description |
-| --- | --- |
-| `MainAccount_ID` | Pharmacy identifier (unique per row) |
-| `LatitudePoint` | Latitude in degrees |
-| `LongitudePoint` | Longitude in degrees |
-| `CompanyType_ID` | Required, but dropped during loading |
-| `DepID` | Required, but dropped during loading |
-
-Pharmacies with missing, `(0, 0)` or out-of-range coordinates are kept for recommendations but excluded from the neighbor search.
-
-### `Data/SalesResult.csv`
-
-Sales invoice lines **without a header row**, with the columns in this exact order:
-
-| # | Column | Description |
+| `DATA_SOURCE` | The API reads | Refreshing the data |
 | --- | --- | --- |
-| 1 | `SalesOrders_ID` | Invoice identifier |
-| 2 | `MainAccount_ID` | Pharmacy identifier |
-| 3 | `ProductMain_ID` | Product identifier |
-| 4 | `Qty` | Quantity; rows with zero, negative or non-numeric values are removed |
-| 5 | `CreateDate` | Invoice timestamp; each invoice must have a single timestamp |
+| `database` (default) | the tables **straight from the database**, into memory; no files are written (about 3 minutes for ~5.4 million sales lines, ~1 GB of RAM while reading) | restart the API |
+| `csv` | the CSV files in `Data/` ([`src/csv_store.py`](src/csv_store.py)), written from the database beforehand; the database is not needed while the API starts | write the files again, then restart the API |
 
-Example rows:
+Set it in `.env` (`DATA_SOURCE=csv`), as an environment variable of the same name (which wins), or in `src/config.py`. Both sources give the model exactly the same tables (see [What is read](#what-is-read)); the generic groups are always computed from the products' codes and the current [`generic_overrides.csv`](generic_overrides.csv). [`scripts/refresh_data.sh`](scripts/refresh_data.sh) handles both (see [Rebuild the model automatically](#rebuild-the-model-automatically)).
 
-```text
-1001,140300946,31376,2,2024-03-01 10:15:00
-1001,140300946,32230,1,2024-03-01 10:15:00
-1002,140300947,31376,5,2024-03-02 09:00:00
+To write the CSV files by hand (with the database reachable):
+
+```bash
+./myenv/bin/python src/database.py --save-csv
 ```
 
-For the evaluation, sales must span more than one timestamp so they can be split by time.
+The files keep the format of the earlier exports: `Customers.csv`, `SalesResult.csv` (no header row: `SalesOrders_ID`, `MainAccount_ID`, `ProductMain_ID`, `Qty`, `CreateDate`), `Products.csv`, `Stock.csv`, `Pharmacies.csv` and `Orders.csv`, with the columns listed in [What is read](#what-is-read). Each file is written next to its target and then moved into place, so a reader never sees a half-written file. `Customers.csv` and `SalesResult.csv` are required; without the others the website shows less (no names, prices, stock or order status).
 
-### `Data/generic_mapping.json`
+### Database access
 
-Maps each product ID to its generic group, for example `"37345": "GEN-571"` (furosemide 40 mg tablets, shared by all its brands) or `"38896": "P-38896"` (a group of its own). See [Recommendation Logic](#recommendation-logic), point 4. A product missing from this file is treated as a group of its own.
-
-### Website data
-
-| File | One row per | Main columns |
-| --- | --- | --- |
-| `Products.csv` | product | `name`, `generic_code`, `generic_name`, `generic_id`, `category`, `producer`, `price_toman`, `consumer_price_toman`, `is_active`, `is_deleted` |
-| `Stock.csv` | warehouse and product with stock | `WareHouse_ID`, `ProductMain_ID`, `available` (on hand minus reserved) |
-| `Pharmacies.csv` | served pharmacy | `name`, `address`, `phone`, `mobile`, `town`, `province`, `warehouse_id`, `warehouse_title` |
-| `Orders.csv` | order | `SalesOrders_ID`, `MainAccount_ID`, `CreateDate`, `WareHouse_ID`, `status`, `net_amount_toman` |
-
-Prices are converted from Rial (database) to Toman (website). A pharmacy's `warehouse_id` is the warehouse it ordered from most often in the `SERVING_WAREHOUSE_DAYS` before its latest order; its stock is that warehouse's stock.
-
-### Export the data from the database
-
-1. Fill in the `DB_*` settings in `.env` (see `.env.example`). Never commit `.env`: it holds the database password.
-2. Open the SSH tunnel to the database in a separate terminal and keep it open, for example:
+1. Fill in the `DB_*` settings in `.env` (see `.env.example`). Never commit `.env`: it holds the database password. Environment variables of the same name win over `.env`.
+2. Open the SSH tunnel to the database and keep it open while the model is built, for example:
 
    ```bash
    ssh <ssh-user>@<ssh-server> -p <ssh-port> -L 127.0.0.1:6033:<db-host>:<db-port>
    ```
 
-3. Run the export (it only reads from the database):
+3. Check the access: this reads every table and prints the row counts.
 
    ```bash
-   ./myenv/bin/python src/db_export.py                      # from EXPORT_START_DATE
-   ./myenv/bin/python src/db_export.py --start 2026-01-01   # another start date
+   ./myenv/bin/python src/database.py
    ```
 
-What is exported:
+If the database can't be reached while the API builds the model, `/rec-api/health` reports the error and the API tries again every `DB_RETRY_SECONDS` (5 minutes).
 
-- **Sales** (`WM.SalesOrders`, `WM.SalesOrderDetails`, `Product.BarcodeMain`): undeleted, non-draft orders of customers of type `CUSTOMER_COMPANY_TYPE`, with their undeleted lines with a positive quantity. Free gift lines (`IsSysOffer = 1`) are left out, because the pharmacy did not choose them.
-- **Customers and pharmacies** (`Accounts.MainAccount`): the customers of type `CUSTOMER_COMPANY_TYPE`.
-- **Products** (`Product.ProductMain`): price of the newest priced barcode, therapeutic category (`Product.RemedyCategory`) and producer.
-- **Stock** (`WM.Stock`), **orders** and their status (`WM.SalesOrders_StateInfo`).
+### What is read
 
-Every file is first written next to its target and then moved into place, so the model never reads a half-written file.
+| Table (CSV file) | Source | Contents |
+| --- | --- | --- |
+| sales (`SalesResult.csv`) | `WM.SalesOrders`, `WM.SalesOrderDetails`, `Product.BarcodeMain` | Paid purchase lines since `DATA_START_DATE`: undeleted, non-draft orders of customers of type `CUSTOMER_COMPANY_TYPE`, undeleted lines with a positive quantity, without free gift lines (`IsSysOffer = 1`), because the pharmacy did not choose them. Columns `SalesOrders_ID`, `MainAccount_ID`, `ProductMain_ID`, `Qty`, `CreateDate`. Read in chunks of `SALES_CHUNK_ROWS`. |
+| customers (`Customers.csv`) | `Accounts.MainAccount` | Location of every customer of type `CUSTOMER_COMPANY_TYPE` |
+| products (`Products.csv`) | `Product.ProductMain` | `name`, `generic_code`, `generic_name`, `generic_id`, `category` (`Product.RemedyCategory`), `producer`, `price_toman`, `consumer_price_toman` (newest priced barcode), `is_active`, `is_deleted` |
+| stock (`Stock.csv`) | `WM.Stock` | `available` (on hand minus reserved) per warehouse and product |
+| pharmacies (`Pharmacies.csv`) | `Accounts.MainAccount` | `name`, `address`, `phone`, `mobile`, `town`, `province`, `warehouse_id`, `warehouse_title` |
+| orders (`Orders.csv`) | `WM.SalesOrders`, `WM.SalesOrders_StateInfo` | `SalesOrders_ID`, `MainAccount_ID`, `CreateDate`, `WareHouse_ID`, `status`, `net_amount_toman` |
 
-### Refresh the data automatically
+Prices are converted from Rial (database) to Toman (website). A pharmacy's `warehouse_id` is the warehouse it ordered from most often in the `SERVING_WAREHOUSE_DAYS` before its latest order; its stock is that warehouse's stock. Pharmacies with missing, `(0, 0)` or out-of-range coordinates are kept for recommendations but excluded from the neighbor search. For the evaluation, sales must span more than one timestamp so they can be split by time.
 
-[`scripts/refresh_data.sh`](scripts/refresh_data.sh) keeps the data current without manual work. It opens the SSH tunnel when needed, runs an **incremental** export, rewrites the review list and restarts the API, which then rebuilds the model on the new data (the website shows a loading message for a few minutes). The export only reads from the database: an incremental run reads the sales and orders of the last `EXPORT_OVERLAP_DAYS` (30) before the newest exported sale again, so late edits and deletions in that window are picked up, and keeps the older rows from the existing files; the small tables (products, stock, pharmacies, customers) are always read in full. Without earlier files it exports everything.
+Each product is mapped to its generic group, for example `GEN-571` (furosemide 40 mg tablets, shared by all its brands) or `P-38896` (a group of its own), from its `GenericCode`, the catch-all rules (`CATCH_ALL_*` in `src/config.py`) and the hand-checked [`generic_overrides.csv`](generic_overrides.csv). See [Recommendation Logic](#recommendation-logic), point 4.
+
+### Rebuild the model automatically
+
+[`scripts/refresh_data.sh`](scripts/refresh_data.sh) keeps the website current without manual work. It opens the SSH tunnel when needed; with `DATA_SOURCE=csv` it writes the CSV files from the database (and the review list); then it restarts the API, which reads the data again and rebuilds the model (the website shows a loading message meanwhile), waits until the model is ready (`REFRESH_HEALTH_URL`, at most `REFRESH_WAIT_MINUTES`) and closes the tunnel it opened.
 
 1. Set up key-based SSH login to the tunnel server for the user that runs cron (`ssh-copy-id -p <ssh-port> <ssh-user>@<ssh-server>`), because cron can't type a password.
-2. In `.env`, set `DB_SSH_TUNNEL` (the ssh arguments of the tunnel, see `.env.example`) and, if the API does not run with Docker Compose, `REFRESH_RESTART_COMMAND=scripts/start_api.sh` ([`scripts/start_api.sh`](scripts/start_api.sh) stops the running API and starts it again in the background, logging to `api.log`). The machine needs Python with `requirements.txt` installed (`REFRESH_PYTHON`, default `myenv`).
+2. In `.env`, set `DB_SSH_TUNNEL` (the ssh arguments of the tunnel, see `.env.example`) and, if the API does not run with Docker Compose, `REFRESH_RESTART_COMMAND=scripts/start_api.sh` ([`scripts/start_api.sh`](scripts/start_api.sh) stops the running API and starts it again in the background, logging to `api.log`) and `REFRESH_HEALTH_URL=http://127.0.0.1:8000/rec-api/health`. With `DATA_SOURCE=csv` the machine needs Python with `requirements.txt` installed to write the files (`REFRESH_PYTHON`, default `myenv`).
 3. Run it once by hand to check it: `scripts/refresh_data.sh`
 4. Schedule it, for example every night at 03:30 (`crontab -e`):
 
@@ -199,20 +172,16 @@ Every file is first written next to its target and then moved into place, so the
    30 3 * * * cd /path/to/PharmaceuticalRecomendationSystem && scripts/refresh_data.sh >> refresh.log 2>&1
    ```
 
-To start the API and the website automatically when the machine boots (without Docker), add these lines to the same crontab. [`scripts/start_api.sh`](scripts/start_api.sh) and [`scripts/start_web.sh`](scripts/start_web.sh) stop any running copy and start it again in the background (logs: `api.log`, `web.log`); the website script uses the Node.js installed with nvm, because cron's `PATH` does not include it. Run either script by hand to restart that service.
+To start the API and the website automatically when the machine boots (without Docker), add these lines to the same crontab. [`scripts/start_api.sh`](scripts/start_api.sh) and [`scripts/start_web.sh`](scripts/start_web.sh) stop any running copy and start it again in the background (logs: `api.log`, `web.log`); the website script uses the Node.js installed with nvm, because cron's `PATH` does not include it. Run either script by hand to restart that service. With `DATA_SOURCE=database` the API reads the database when it starts, so at boot the tunnel must be open too (or the API retries every 5 minutes until it is).
 
    ```cron
    @reboot cd /path/to/PharmaceuticalRecomendationSystem && scripts/start_api.sh >> startup.log 2>&1
    @reboot cd /path/to/PharmaceuticalRecomendationSystem && scripts/start_web.sh >> startup.log 2>&1
    ```
 
-A run that starts while another is still busy exits at once. If the tunnel can't be opened, the run stops with an error and the existing files stay as they were. To run an incremental export by hand: `./myenv/bin/python src/db_export.py --incremental`.
+A run that starts while another is still busy exits at once. If the tunnel can't be opened, the run stops with an error before restarting the API, so the running model stays in service.
 
-After changing the grouping rules (`CATCH_ALL_*` in `src/config.py`) or `generic_overrides.csv`, regroup the exported products without the database; this rewrites `generic_id` in `Products.csv` and `generic_mapping.json`, then restart the API:
-
-```bash
-./myenv/bin/python src/db_export.py --regroup
-```
+After changing the grouping rules (`CATCH_ALL_*` in `src/config.py`) or `generic_overrides.csv`, restart the API (or run `scripts/refresh_data.sh`): the groups are computed each time the data is read.
 
 ### Check the generic groups
 
@@ -221,14 +190,14 @@ The database's generic codes contain data-entry errors: a product filed under an
 1. List the suspicious products for a pharmacist:
 
    ```bash
-   ./myenv/bin/python src/db_export.py --review
+   ./myenv/bin/python src/database.py --review
    ```
 
    `Data/generic_review.csv` has one row per product whose Persian name disagrees with the rest of its group on the dosage form, release type, strength or active ingredient, most-sold first. Only products with sales can be recommended, so only sold products are compared, and only in groups with at least two of them; `group_example` is the group's most-sold other product. The names are free text, so many rows are spelling or unit variants that need no change (for example `1000 واحد` against `1000 ميكروگرم` of vitamin B12).
 
 2. Write each real error into [`generic_overrides.csv`](generic_overrides.csv): `new_group` is the correct group (`GEN-<code>`, usually where the same product already is under another ID) or `own` when the product has no substitute; `checked_by` records who confirmed it. Products in this file are left out of the next review.
 
-3. Regroup and restart the API (see above). The export applies the file too, so the corrections survive every new export.
+3. Restart the API (see above): the file is applied every time the data is read.
 
 ## Usage
 
@@ -260,10 +229,10 @@ All settings live in [`src/config.py`](src/config.py). The main ones:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `CUSTOMERS_CSV`, `SALES_CSV`, `GENERIC_MAPPING_PATH` | files in `Data/` | Input file locations |
-| `PRODUCTS_CSV`, `STOCK_CSV`, `PHARMACIES_CSV`, `ORDERS_CSV` | files in `Data/` | Website data written by `src/db_export.py` |
-| `EXPORT_START_DATE` | `2025-01-01` | First invoice date exported (`--start` overrides it) |
-| `CUSTOMER_COMPANY_TYPE` | `5` | Customer type exported (5 = regular private customers) |
+| `DATA_SOURCE`, `CSV_DIR` | `database`, `Data/` | Where the data is read: the database or the CSV files (`.env` overrides it) |
+| `DATA_START_DATE` | `2025-01-01` | First invoice date read from the database |
+| `CUSTOMER_COMPANY_TYPE` | `5` | Customer type read (5 = regular private customers) |
+| `SALES_CHUNK_ROWS`, `DB_RETRY_SECONDS` | `500000`, `300` | Sales lines fetched per chunk; wait before the API retries an unreachable database |
 | `CATCH_ALL_GENERIC_CODES`, `CATCH_ALL_GENERIC_NAME`, `CATCH_ALL_MIN_SHARE` | | Generic codes that are broad categories (for the product pages and the rules page) |
 | `SERVING_WAREHOUSE_DAYS`, `RIAL_PER_TOMAN` | `90`, `10` | Serving warehouse window; currency conversion |
 | `NEIGHBOR_RADIUS_KM` | `1` | Radius for "nearby pharmacies" |
@@ -284,17 +253,19 @@ All settings live in [`src/config.py`](src/config.py). The main ones:
 
 ## Using the Code as a Library
 
-Run this example from the project root after installing dependencies and providing the input CSV files:
+Run this example from the project root after installing dependencies, with the database reachable (see [Database access](#database-access)):
 
 ```python
 import sys
 
 sys.path.insert(0, "src")
 from data_preparation import load_and_merge
+from data_source import load_data
 from engine import ProductEngine
 from geospatial import build_neighbor_dict, build_pharmacy_locations
 
-customers, _, _, sales = load_and_merge()
+source = load_data()   # every table, from the configured DATA_SOURCE
+customers, _, _, sales = load_and_merge(source.customers, source.sales)
 engine = ProductEngine(sales, build_neighbor_dict(build_pharmacy_locations(customers)))
 
 reorders = engine.reminders(140300946) + engine.upcoming(140300946)
@@ -308,7 +279,7 @@ Each method returns a list of dictionaries: `product_id`, `score` (the model's p
 
 ## Web API
 
-[`api.py`](api.py) serves the engine over HTTP for the website. It builds the model once, in a background thread, when the server starts, and keeps it in memory. [`src/service.py`](src/service.py) converts engine output into JSON and adds the website data exported by `src/db_export.py`: product names, prices and producers, stock per warehouse, pharmacy profiles and order headers. All routes are under `/rec-api`, because the Base44 development proxy already uses `/api`.
+[`api.py`](api.py) serves the engine over HTTP for the website. It reads the data (from the configured `DATA_SOURCE`) and builds the model once, in a background thread, when the server starts, and keeps both in memory. [`src/service.py`](src/service.py) converts engine output into JSON and adds the website data read with it: product names, prices and producers, stock per warehouse, pharmacy profiles and order headers. All routes are under `/rec-api`, because the Base44 development proxy already uses `/api`.
 
 | Method and path | Returns | Used by |
 | --- | --- | --- |
@@ -336,8 +307,8 @@ Things to know:
 
 - **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. Inactive and deleted products are never recommended; products without a price are, and are shown without one.
 - **No authentication.** Any caller can read any pharmacy's data by changing the ID. Keep the API on an internal network, and add login and a pharmacy check before exposing it (see [Limitations](#limitations)).
-- Purchase history, stock and prices come from the files loaded at startup; export the data again and restart the API to show newer ones (`scripts/refresh_data.sh` does both every night).
-- The feedback log is the only file the API writes, in `Data/`; the sales database is only read, by `src/db_export.py`.
+- Purchase history, stock and prices are those read at startup (from the database or the CSV files); restart the API to show newer ones (`scripts/refresh_data.sh` does this every night).
+- The feedback log is the only file the API writes, in `Data/`; the sales database is only read, by `src/database.py`.
 - Run a single worker (`--workers 1`): each worker would build its own copy of the model.
 - To call the API from another origin, list it in `API_CORS_ORIGINS` (comma-separated). The website normally needs no CORS because it calls `/rec-api` on its own origin through a proxy.
 
@@ -384,7 +355,7 @@ Both images are built on one machine, pushed to the registry and pulled on the s
 | [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
 
-The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the data files in `Data/` next to `docker-compose.yml`. `Data/` is mounted read-write: the API keeps the users' likes, dislikes and clicks there, in `Data/feedback.sqlite`. Unlike the other files it cannot be rebuilt from the sales database, so include it in the server's backups and never delete it when refreshing the data. The `api` and `web` containers never connect to the database; a third, on-demand service, `refresh`, runs the read-only export into `Data/` with the API image (see [Keep the data current on the server](#keep-the-data-current-on-the-server)).
+The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the `api` container must reach the sales database (see [Database access from Docker](#database-access-from-docker)). `Data/` is mounted read-write: the API keeps the users' likes, dislikes and clicks there, in `Data/feedback.sqlite`. It cannot be rebuilt from the sales database, so include it in the server's backups.
 
 ### Settings (`.env`)
 
@@ -400,6 +371,9 @@ cp .env.example .env    # then edit the values
 | `WEB_PORT` | `80` | Host port the website is published on |
 | `TZ` | `Asia/Tehran` | Time zone of the API container; the sales dates are local times |
 | `PIP_INDEX_URL` | official PyPI | Python package index of the API image build; only for networks that block PyPI's file host |
+| `DB_*` | | Database settings, read by the `api` container (see [Database access](#database-access)) |
+| `DATA_SOURCE` | `database` | `database` or `csv` (see [Input Data](#input-data)) |
+| `DOCKER_DB_HOST` | `host.docker.internal` | The database host as seen from the `api` container |
 
 Both machines must be logged in to the registry:
 
@@ -418,19 +392,19 @@ docker compose push
 
 The build downloads the `node:22-slim`, `nginx:stable-alpine` and `python:3.12-slim` base images from Docker Hub, the npm packages from the npm registry and the Python packages from PyPI (`pypi.org` **and** `files.pythonhosted.org`, where the package files are), so the build machine needs access to all of them. The server only pulls the finished images, so it doesn't need them. If a network blocks `files.pythonhosted.org`, set `PIP_INDEX_URL` in `.env` to a PyPI mirror (see `.env.example`); the pinned versions are the same, and the package files of the mirror named there were compared with the hashes PyPI publishes (all 44 identical).
 
-To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about 11-13 minutes after start.
+To check the images locally before pushing, run `docker compose up -d` and open `http://localhost:<WEB_PORT>`. The pages fill in once the model is ready, about 15 minutes after start (reading the database, then training).
 
 ### 2. Start the services (server)
 
-The server needs `docker-compose.yml`, `.env` and the data files. Cloning the repository is the simplest way to get the first two:
+The server needs `docker-compose.yml`, `.env` (with the `DB_*` settings) and `generic_overrides.csv`. Cloning the repository is the simplest way to get them:
 
 ```bash
 git clone https://git.samiansoft.com/mvp/pharmaceuticalrecomendationsystem.git
 cd pharmaceuticalrecomendationsystem
-cp .env.example .env         # set IMAGE_TAG to the pushed version, and WEB_PORT
-scripts/refresh_data.sh      # first export into Data/ (see "Keep the data current on the server")
+cp .env.example .env         # set IMAGE_TAG to the pushed version, WEB_PORT and DB_*
+mkdir -p Data                # the feedback log is kept here
 docker compose up -d         # pulls the images and starts the API and the website
-docker compose ps            # web becomes "healthy" in ~30 s, api in ~13 minutes
+docker compose ps            # web becomes "healthy" in ~30 s, api in ~15 minutes
 sudo systemctl enable docker # start Docker, and so the services, after a reboot
 ```
 
@@ -438,15 +412,16 @@ Open `http://<server-ip>` (or `http://<server-ip>:<WEB_PORT>`). If the server ha
 
 If the image can't be pulled (for example because the server isn't logged in to the registry), Compose builds it from `web-base44/` instead. That build needs Docker Hub and npm access.
 
+### Database access from Docker
+
+With `DATA_SOURCE=database`, the `api` container reads the database when it starts. (With `DATA_SOURCE=csv` it only reads `Data/`; the `refresh` service writes the files, with host networking, so a tunnel on the host's `127.0.0.1` is enough.) It uses the `DB_*` settings of `.env` (mounted read-only), except the host: that is `DOCKER_DB_HOST`, by default `host.docker.internal`, the server itself.
+
+- **Server reaches the database directly:** set `DOCKER_DB_HOST` and `DB_PORT` to the database.
+- **Through the SSH tunnel on the server:** the tunnel must listen on an address the container reaches. `127.0.0.1` is only the server's own loopback and is not reachable from a container; bind the tunnel to the Docker bridge address instead, for example `-L 172.17.0.1:6033:<db-host>:<db-port>` (see `ip addr show docker0`), and keep it open (for example with a systemd service or `autossh`). Then set `DB_HOST=172.17.0.1` in `.env` too, so that `scripts/refresh_data.sh` sees the tunnel is open.
+
 ### Keep the data current on the server
 
-The server fills and refreshes `Data/` itself; nothing has to be copied by hand.
-
-1. Put `.env` (with the `DB_*` settings) and [`generic_overrides.csv`](generic_overrides.csv) next to `docker-compose.yml` (a clone has the second).
-2. If the database is reached through the SSH tunnel, set up key-based login on the server and set `DB_SSH_TUNNEL` (see [Refresh the data automatically](#refresh-the-data-automatically)); if the server reaches the database directly, set `DB_HOST` and `DB_PORT` to it instead.
-3. In `.env` set `REFRESH_EXPORT_COMMAND=docker compose run --rm refresh` (the export runs in the API image, so the server needs no Python) and leave `REFRESH_RESTART_COMMAND` at its default, `docker compose restart api`.
-4. Run `scripts/refresh_data.sh` once: without earlier files it exports everything (a few minutes), later runs only the last 30 days. Then `docker compose up -d`.
-5. Schedule it nightly with cron, as in [Refresh the data automatically](#refresh-the-data-automatically).
+Set `REFRESH_HEALTH_URL=http://127.0.0.1:<WEB_PORT>/rec-api/health` in `.env` and leave `REFRESH_RESTART_COMMAND` at its default, `docker compose restart api`; with `DATA_SOURCE=csv` also set `REFRESH_EXPORT_COMMAND=docker compose run --rm refresh` (the files are written with the API image, so the server needs no Python). Then schedule `scripts/refresh_data.sh` nightly with cron, as in [Rebuild the model automatically](#rebuild-the-model-automatically). Each run restarts the API, which reads the database again.
 
 ### Updating and stopping
 
@@ -469,8 +444,8 @@ docker compose down        # stop and remove the container
 | `port is already allocated` or `address already in use` | Another program uses `WEB_PORT`. Stop it, or set a different `WEB_PORT` in `.env`. |
 | The site doesn't open from other computers | Allow `WEB_PORT` in the server firewall, and use the server's IP address, not `localhost`. |
 | Changes don't appear after `docker compose up -d` | The image wasn't rebuilt under a new tag. Raise `IMAGE_TAG`, then build, push and run `docker compose up -d` again. |
-| The site shows "سرویس پیشنهاد در دسترس نیست" | The API failed to start or to build the model. Run `docker compose logs api`; the usual cause is missing files in `Data/`. |
-| The site keeps showing the model-loading message | The model takes about 11-13 minutes to build and needs about 3.4 GB of free memory. If it never finishes, check `docker compose logs api` and the server's free memory. |
+| The site shows "سرویس پیشنهاد در دسترس نیست" | The API failed to start or to build the model. Run `docker compose logs api`; the usual cause is that the container can't reach the database (see [Database access from Docker](#database-access-from-docker)); it retries every 5 minutes. |
+| The site keeps showing the model-loading message | The model takes about 15 minutes to read the data and build and needs about 3.4 GB of free memory. If it never finishes, check `docker compose logs api` and the server's free memory. |
 
 ## Testing
 
@@ -478,7 +453,7 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, generated datasets and don't require the customer or sales CSV files, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the export helpers, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
+The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
 ## Web Front-End (web-base44)
 
@@ -510,10 +485,9 @@ npm run dev
 
 | Problem | Cause and fix |
 | --- | --- |
-| `FileNotFoundError` for `Customers.csv` or `SalesResult.csv` | Export them with `src/db_export.py` (see [Export the data from the database](#export-the-data-from-the-database)). |
+| `FileNotFoundError: Data/SalesResult.csv is missing` | `DATA_SOURCE` is `csv` but the files were not written yet: run `./myenv/bin/python src/database.py --save-csv`, or set `DATA_SOURCE=database`. |
 | `RuntimeError: Set DB_... in .env` | Fill in the missing database settings in `.env`. |
-| Export fails to connect | Check that the SSH tunnel is open and listening on `DB_HOST:DB_PORT`. |
-| `KeyError: 'CompanyType_ID'` or `'DepID'` | `Customers.csv` must include these columns, even though they are dropped. |
+| `DatabaseUnavailable: Can't connect to the database` | Check that the SSH tunnel is open and listening on `DB_HOST:DB_PORT` (`./myenv/bin/python src/database.py` tests it). The API retries every 5 minutes. |
 | `ValueError: Each invoice must have one CreateDate ...` | An invoice has lines with different timestamps; fix the source data. |
-| `ValueError: Temporal evaluation needs at least two distinct invoice dates.` | The sales file covers only one timestamp. |
+| `ValueError: Temporal evaluation needs at least two distinct invoice dates.` | The sales read cover only one timestamp. |
 | `./myenv/bin/pip: cannot execute` | The virtual environment was moved or copied. Use `./myenv/bin/python -m pip`, or recreate `myenv`. |

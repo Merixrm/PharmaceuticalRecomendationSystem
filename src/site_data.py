@@ -13,7 +13,6 @@ from dataclasses import dataclass
 import pandas as pd
 
 from association_rules import build_rule_lookup, build_transaction_matrix, generate_rules, mine_frequent_itemsets
-from config import CUSTOMERS_CSV, GENERIC_MAPPING_PATH, PRODUCTS_CSV, SALES_CSV
 from data_preparation import load_and_merge
 from engine import release_memory
 from geospatial import build_neighbor_dict, build_pharmacy_locations
@@ -36,13 +35,13 @@ class SiteData:
     reference_date: pd.Timestamp  # the last sale
 
 
-# Read the sales, customers and product grouping, and mine the generic rules.
-def load_site_data(customers_path=CUSTOMERS_CSV, sales_path=SALES_CSV,
-                   mapping_path=GENERIC_MAPPING_PATH, products_path=PRODUCTS_CSV):
-    customers, _, _, merged = load_and_merge(customers_path, sales_path)
+# Clean the sales, attach the customers and product grouping, and mine the
+# generic rules, from the tables read by src/database.py (a SourceData).
+def load_site_data(source):
+    customers, _, _, merged = load_and_merge(source.customers, source.sales)
     product_to_generic, generic_to_products = build_generic_mapping(
-        merged["ProductMain_ID"].unique(), mapping_path=mapping_path)
-    blocked = load_blocked_products(products_path)
+        merged["ProductMain_ID"].unique(), mapping=source.generic_mapping)
+    blocked = load_blocked_products(source.products)
     sales = merged.assign(Generic_ID=merged["ProductMain_ID"].map(product_to_generic)
                           .astype("category"))[SALES_COLUMNS].reset_index(drop=True)
     del merged
