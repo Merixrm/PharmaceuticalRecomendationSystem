@@ -85,5 +85,18 @@ class CsvStoreTests(unittest.TestCase):
                     data_source.data_source(env)
 
 
+    # The service records where its data came from, for /rec-api/meta.
+    def test_service_reports_csv_source(self):
+        from service import RecommendationService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            save_csv(make_source(), tmp)
+            with mock.patch.dict(data_source.os.environ, {"DATA_SOURCE": "csv"}), \
+                    mock.patch("csv_store.CSV_DIR", Path(tmp)):
+                service = RecommendationService.build(feedback_path=Path(tmp) / "feedback.sqlite")
+        self.assertEqual(service.meta()["dataSource"], "csv")
+        self.assertEqual(service.meta()["pharmacyCount"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()
