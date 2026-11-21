@@ -5,18 +5,13 @@ import io
 import math
 import re
 import time
-from pathlib import Path
 
 import pandas as pd
 
 from config import (
     NEIGHBOR_RADIUS_KM,
-    ORDERS_CSV,
-    PHARMACIES_CSV,
     FEEDBACK_DB,
     FEEDBACK_IN_MODEL,
-    PRODUCTS_CSV,
-    STOCK_CSV,
     REMINDER_LIMIT,
     REORDER_PAGE_REMINDERS,
     SUGGESTION_DIVERSITY_DECAY,
@@ -26,6 +21,7 @@ from config import (
     TREND_RISING_MIN_SHARE,
     TREND_WINDOW_DAYS,
 )
+from data_source import load_data
 from engine import ProductEngine
 from feedback import FeedbackStore
 from site_data import load_site_data
@@ -94,24 +90,22 @@ def _date(value):
 
 # Return stripped text, or None for missing or blank values.
 def _text(value):
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)):
         return None
     text = str(value).strip()
     return text or None
 
 
-# Read a CSV written by src/db_export.py; a missing file yields an empty frame.
-def _read(path, columns):
-    if path is None or not Path(path).exists():
-        return pd.DataFrame(columns=columns)
-    return pd.read_csv(path, low_memory=False)
+# Return a table read by src/database.py; a missing table yields an empty frame.
+def _frame(frame, columns):
+    return pd.DataFrame(columns=columns) if frame is None else frame
 
 
 # ======================================================================
 # Website data
 # ======================================================================
 
-# Read the exported product catalog: product ID -> display fields.
+# Read the product catalog (from src/database.py): product ID -> display fields.
 # Category of a product without a therapeutic category, from a broad generic
 # name such as "FOOD SUPPLEMENTS" (matched on its letters, misspellings included).
 CATEGORY_BY_GENERIC_NAME = [
@@ -136,8 +130,8 @@ def product_category(category, generic_name):
     return OTHER_CATEGORY
 
 
-def load_catalog(path=PRODUCTS_CSV):
-    frame = _read(path, ["ProductMain_ID"])
+def load_catalog(products):
+    frame = _frame(products, ["ProductMain_ID"])
     catalog = {}
     for row in frame.drop_duplicates("ProductMain_ID", keep="last").to_dict("records"):
         catalog[int(row["ProductMain_ID"])] = {
@@ -153,15 +147,15 @@ def load_catalog(path=PRODUCTS_CSV):
 
 
 # Read sellable stock: (warehouse ID, product ID) -> quantity.
-def load_stock(path=STOCK_CSV):
-    frame = _read(path, ["WareHouse_ID", "ProductMain_ID", "available"])
+def load_stock(stock):
+    frame = _frame(stock, ["WareHouse_ID", "ProductMain_ID", "available"])
     return {(int(w), int(p)): float(q) for w, p, q in
             frame[["WareHouse_ID", "ProductMain_ID", "available"]].itertuples(index=False)}
 
 
 # Read pharmacy profiles: pharmacy ID -> profile fields and serving warehouse.
-def load_pharmacies(path=PHARMACIES_CSV):
-    frame = _read(path, ["MainAccount_ID"])
+def load_pharmacies(pharmacies):
+    frame = _frame(pharmacies, ["MainAccount_ID"])
     profiles = {}
     for row in frame.drop_duplicates("MainAccount_ID", keep="last").to_dict("records"):
         warehouse = _number(row.get("warehouse_id"))
@@ -179,8 +173,9 @@ def load_pharmacies(path=PHARMACIES_CSV):
 
 
 # Read order headers (status, paid total) for the purchase history.
-def load_orders(path=ORDERS_CSV):
-    frame = _read(path, ["SalesOrders_ID", "MainAccount_ID", "CreateDate", "status", "net_amount_toman"])
+def load_orders(orders):
+    frame = _frame(orders, ["SalesOrders_ID", "MainAccount_ID", "CreateDate", "status",
+                            "net_amount_toman"]).copy()
     frame["CreateDate"] = pd.to_datetime(frame["CreateDate"], format="mixed")
     return frame
 
@@ -258,23 +253,25 @@ class RecommendationService:
         self._previous = self._build_recent_purchases(
             sales, end - window if end is not None else None, window)
 
-    # Load the site data and train the engine from the configured files
-    # (data_paths: customers_path, sales_path, mapping_path).
+    # Read the data from the configured DATA_SOURCE (or take source, a
+    # database.SourceData) and train the engine on it.
     @classmethod
-    def build(cls, *, verbose=False, products_path=PRODUCTS_CSV, stock_path=STOCK_CSV,
-              pharmacies_path=PHARMACIES_CSV, orders_path=ORDERS_CSV, feedback_path=FEEDBACK_DB,
-              **data_paths):
+    def build(cls, source=None, *, verbose=False, feedback_path=FEEDBACK_DB):
         started = time.monotonic()
         feedback = FeedbackStore(feedback_path)
+        if source is None:
+            source = load_data(log=print if verbose else (lambda _message: None))
         # Loading prints progress tables; keep them out of server logs.
         output = contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO())
         with output:
-            site = load_site_data(products_path=products_path, **data_paths)
+            site = load_site_data(source)
+            # The cleaned copy in site.sales is kept; the raw lines are not needed any more.
+            source.sales = None
             allowed = set(site.sales["ProductMain_ID"].unique()) - site.blocked
             engine = ProductEngine(site.sales, site.neighbor_dict, allowed, verbose=verbose,
                                    feedback=feedback.events() if FEEDBACK_IN_MODEL else None)
-        service = cls(site, load_catalog(products_path), load_stock(stock_path),
-                      load_pharmacies(pharmacies_path), load_orders(orders_path), engine=engine,
+        service = cls(site, load_catalog(source.products), load_stock(source.stock),
+                      load_pharmacies(source.pharmacies), load_orders(source.orders), engine=engine,
                       feedback=feedback)
         service.build_seconds = round(time.monotonic() - started, 1)
         return service
@@ -479,7 +476,7 @@ class RecommendationService:
     # ------------------------------------------------------------------
 
     # Return whether a product can be offered to the pharmacy: in stock at its
-    # serving warehouse (anything goes when no stock file was exported).
+    # serving warehouse (anything goes when no stock was read).
     def _available(self, pharmacy_id):
         if not self._stock:
             return None
@@ -720,7 +717,7 @@ class RecommendationService:
             orders = self._orders.iloc[order_rows][["SalesOrders_ID", "CreateDate", "status", "net_amount_toman"]]
             orders = orders.rename(columns={"CreateDate": "date"})
         else:
-            # Without the exported order file, derive orders from the sales lines.
+            # Without order headers, derive orders from the sales lines.
             orders = lines.groupby("SalesOrders_ID", as_index=False)["date"].min()
             orders["status"] = None
             orders["net_amount_toman"] = None

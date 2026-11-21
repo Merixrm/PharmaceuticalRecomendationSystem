@@ -5,23 +5,21 @@ from pathlib import Path
 # ----------------------------------------------------------------------
 # Paths
 # ----------------------------------------------------------------------
+# DATA_SOURCE: where the model and the website read their data:
+#   "database" - straight from the sales database (src/database.py)
+#   "csv"      - from the CSV files in CSV_DIR (src/csv_store.py), written
+#                with `python src/database.py --save-csv`
+# A DATA_SOURCE line in .env, or an environment variable, overrides it.
+DATA_SOURCE = "database"
 DATA_DIR = Path(__file__).resolve().parent.parent / "Data"
-CUSTOMERS_CSV = DATA_DIR / "Customers.csv"
-SALES_CSV = DATA_DIR / "SalesResult.csv"
-# Real generic group of every product, written by src/db_export.py.
-GENERIC_MAPPING_PATH = DATA_DIR / "generic_mapping.json"
-# Website data written by src/db_export.py (not used to train the model).
-PRODUCTS_CSV = DATA_DIR / "Products.csv"
-STOCK_CSV = DATA_DIR / "Stock.csv"
-PHARMACIES_CSV = DATA_DIR / "Pharmacies.csv"
-ORDERS_CSV = DATA_DIR / "Orders.csv"
+CSV_DIR = DATA_DIR
 # Hand-checked corrections of the database's generic codes (tracked in Git;
-# applied by src/db_export.py) and the list of suspicious products to check.
+# applied by src/database.py) and the list of suspicious products to check.
 GENERIC_OVERRIDES_CSV = DATA_DIR.parent / "generic_overrides.csv"
 GENERIC_REVIEW_CSV = DATA_DIR / "generic_review.csv"
 
 # ----------------------------------------------------------------------
-# Sales CSV columns (the raw file has no header row)
+# Columns of the sales lines read from the database
 # ----------------------------------------------------------------------
 SALES_COLUMNS = [
     "SalesOrders_ID",
@@ -45,8 +43,8 @@ RULE_MIN_CONFIDENCE = 0.4
 RULE_MIN_LIFT = 1.2
 
 # ----------------------------------------------------------------------
-# Database export (src/db_export.py)
-# EXPORT_START_DATE: first invoice date exported; the end is the export time.
+# Database (src/database.py)
+# DATA_START_DATE: first invoice date read; the end is the time of reading.
 # CUSTOMER_COMPANY_TYPE: Accounts.CompanyType of the pharmacies served
 #   (5 = regular private customers); other customer types are left out.
 # CATCH_ALL_GENERIC_CODES: GenericCode values that are broad categories
@@ -65,11 +63,13 @@ RULE_MIN_LIFT = 1.2
 #   stock is the stock shown to and recommended for that pharmacy.
 # RIAL_PER_TOMAN: the database stores Rial, the website shows Toman.
 # ----------------------------------------------------------------------
-EXPORT_START_DATE = "2025-01-01"
-# EXPORT_OVERLAP_DAYS: an incremental export (--incremental) reads the sales
-#   and orders of this many days before the newest exported sale again, so
-#   late edits and deletions in that window are picked up.
-EXPORT_OVERLAP_DAYS = 30
+DATA_START_DATE = "2025-01-01"
+# SALES_CHUNK_ROWS: the sales lines are fetched in chunks of this many rows,
+#   so the database rows never sit in memory as Python objects all at once.
+SALES_CHUNK_ROWS = 500_000
+# DB_RETRY_SECONDS: when the database can't be reached while the API builds
+#   the model, the API retries after this many seconds.
+DB_RETRY_SECONDS = 300
 CUSTOMER_COMPANY_TYPE = 5
 CATCH_ALL_GENERIC_CODES = frozenset({"2100", "2101", "8000"})
 CATCH_ALL_GENERIC_NAME = r"FOOD ?SUPP?L[EA]M[EA]NTS?|HERBAL ?MEDICINES?|MEDICAL ?DEVICES?|COSMETICS?"

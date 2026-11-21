@@ -3,9 +3,11 @@
 Run from the project root:
     ./myenv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
 
-The model is built in a background thread when the server starts (about two
-minutes on the full data). Until it is ready, /rec-api/health reports
-"loading" and the data endpoints answer 503. Interactive docs: /rec-api/docs.
+The model is built in a background thread when the server starts, from data
+read straight from the sales database (src/database.py; .env holds the DB_*
+settings). Until it is ready, /rec-api/health reports "loading" and the data
+endpoints answer 503; while the database can't be reached it reports "error"
+and the build is retried every DB_RETRY_SECONDS. Interactive docs: /rec-api/docs.
 """
 
 from contextlib import asynccontextmanager
@@ -13,6 +15,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
@@ -25,6 +28,8 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from config import DB_RETRY_SECONDS
+from database import DatabaseUnavailable
 from service import RecommendationService
 
 # All routes live under this prefix; "/api" is reserved by the Base44 dev proxy.
@@ -40,16 +45,29 @@ class ModelState:
         self.error = None
         self.service = None
 
-    # Build the model; record a failure instead of crashing the server.
-    def load(self, factory):
-        try:
-            self.service = factory()
-            self.status = "ready"
-            logger.info("Recommendation model ready.")
-        except Exception as error:  # noqa: BLE001 - reported through /health
-            logger.exception("Building the recommendation model failed.")
-            self.error = f"{type(error).__name__}: {error}"
-            self.status = "error"
+    # Build the model; record a failure instead of crashing the server. While
+    # the database can't be reached, try again every retry_seconds (None: once).
+    def load(self, factory, retry_seconds=None):
+        while True:
+            try:
+                self.service = factory()
+                self.status, self.error = "ready", None
+                logger.info("Recommendation model ready.")
+                return
+            except DatabaseUnavailable as error:
+                logger.error("The database can't be reached: %s", error)
+                self.error = f"{type(error).__name__}: {error}"
+                self.status = "error"
+                if retry_seconds is None:
+                    return
+                logger.info("Retrying in %s seconds.", retry_seconds)
+                time.sleep(retry_seconds)
+                self.status = "loading"
+            except Exception as error:  # noqa: BLE001 - reported through /health
+                logger.exception("Building the recommendation model failed.")
+                self.error = f"{type(error).__name__}: {error}"
+                self.status = "error"
+                return
 
 
 # Basket sent by the new-order page.
@@ -81,7 +99,7 @@ def create_app(service_factory=RecommendationService.build, background=True):
     @asynccontextmanager
     async def lifespan(_app):
         if background:
-            threading.Thread(target=state.load, args=(service_factory,),
+            threading.Thread(target=state.load, args=(service_factory, DB_RETRY_SECONDS),
                              name="model-loader", daemon=True).start()
         else:
             state.load(service_factory)
@@ -100,7 +118,7 @@ def create_app(service_factory=RecommendationService.build, background=True):
         app.add_middleware(CORSMiddleware, allow_origins=origins,
                            allow_methods=["GET", "POST"], allow_headers=["*"])
 
-    # A sales file rewritten during a live refresh is temporary; the client may retry.
+    # A temporary failure; the client may retry.
     @app.exception_handler(RuntimeError)
     async def runtime_error(_request, error):
         return JSONResponse(status_code=503, content={"detail": str(error)})

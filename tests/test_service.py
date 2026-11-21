@@ -11,56 +11,58 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config import SALES_COLUMNS
+from database import DatabaseUnavailable, SourceData
 from service import RecommendationService, load_catalog
 
 HAS_FASTAPI = all(importlib.util.find_spec(name) for name in ("fastapi", "httpx"))
 
 
-# Write the files src/db_export.py produces; pharmacies 10-13 are neighbors, 20 is alone.
-def write_dataset(root):
-    pd.DataFrame({
+# Build the tables src/database.py reads from the database; pharmacies 10-13
+# are neighbors, 20 is alone.
+def make_source():
+    customers = pd.DataFrame({
         'MainAccount_ID': [10, 11, 12, 13, 20],
         'LatitudePoint': [35.7, 35.7, 35.7, 35.7, 29.6],
         'LongitudePoint': [51.400, 51.401, 51.402, 51.403, 52.5],
         'CompanyType_ID': 5, 'DepID': 1,
-    }).to_csv(root / 'customers.csv', index=False)
+    })
 
     rows, orders, order = [], [], 0
     # Live reminders use today's date: the last purchase (day 95) is six days ago,
     # one day past pharmacy 10's five-day cycle and before the reminder expires.
     start = pd.Timestamp.now().normalize() - pd.Timedelta(days=101)
     for day in range(0, 100, 5):
-        date = (start + pd.Timedelta(days=day)).strftime('%Y-%m-%d 10:00:00')
+        date = start + pd.Timedelta(days=day, hours=10)
         # Pharmacy 10 buys product 1 every five days: a perfectly regular reorder cycle.
         order += 1
-        rows += [(order, 10, 1, 2, date), (order, 10, 2, 1, date)]
+        rows += [(order, 10, 1, 2.0, date), (order, 10, 2, 1.0, date)]
         orders.append((order, 10, date, 7, 'پايان', 42000))
         for pharmacy, products in ((11, (1, 3, 4)), (12, (3, 5)), (13, (4, 6, 7)), (20, (8, 9))):
             order += 1
-            rows += [(order, pharmacy, product, 1, date) for product in products]
+            rows += [(order, pharmacy, product, 1.0, date) for product in products]
             orders.append((order, pharmacy, date, 7, 'پايان', None))
-    pd.DataFrame(rows).to_csv(root / 'sales.csv', header=False, index=False)
-    pd.DataFrame(orders, columns=['SalesOrders_ID', 'MainAccount_ID', 'CreateDate', 'WareHouse_ID',
-                                  'status', 'net_amount_toman']).to_csv(root / 'orders.csv', index=False)
+    sales = pd.DataFrame(rows, columns=SALES_COLUMNS)
+    orders = pd.DataFrame(orders, columns=['SalesOrders_ID', 'MainAccount_ID', 'CreateDate', 'WareHouse_ID',
+                                           'status', 'net_amount_toman'])
+    orders['net_amount_toman'] = orders['net_amount_toman'].astype('Int64')
 
     # Products 3 and 5 share a generic; product 9 is deleted.
-    pd.DataFrame({
+    products = pd.DataFrame({
         'ProductMain_ID': [1, 2, 3, 5, 9],
         'name': ['استامینوفن ۵۰۰', 'ایبوپروفن ۴۰۰', 'برند الف', 'برند ب', 'حذف‌شده'],
         'generic_name': ['ACETAMINOPHEN 500MG TAB', 'IBUPROFEN 400MG TAB', 'X 10MG TAB', 'X 10MG TAB', None],
         'category': ['مسکن', 'مسکن', 'قلبي و عروقي', 'قلبي و عروقي', None],
         'producer': ['داروسازی ۱', 'داروسازی ۲', 'داروسازی ۳', 'داروسازی ۴', None],
-        'price_toman': [12000, 18000, None, 5000, 1000],
-        'consumer_price_toman': [15000, 22000, None, 6000, 1200],
+        'price_toman': pd.array([12000, 18000, None, 5000, 1000], dtype='Int64'),
+        'consumer_price_toman': pd.array([15000, 22000, None, 6000, 1200], dtype='Int64'),
         'is_active': [True, True, True, True, True],
         'is_deleted': [False, False, False, False, True],
-    }).to_csv(root / 'products.csv', index=False)
-    (root / 'mapping.json').write_text(json.dumps({'3': 'GEN-100', '5': 'GEN-100'}))
+    })
 
     # Warehouse 7 serves pharmacies 10-13: product 2 and product 3 are out of stock there.
-    stock = [(7, p, 50) for p in (1, 4, 5, 6, 7, 8)] + [(8, 2, 9), (8, 3, 4)]
-    pd.DataFrame(stock, columns=['WareHouse_ID', 'ProductMain_ID', 'available']).to_csv(root / 'stock.csv', index=False)
-    pd.DataFrame({
+    stock = [(7, p, 50.0) for p in (1, 4, 5, 6, 7, 8)] + [(8, 2, 9.0), (8, 3, 4.0)]
+    pharmacies = pd.DataFrame({
         'MainAccount_ID': [10, 11, 12, 13, 20],
         'name': ['داروخانه دکتر الف', 'داروخانه ب', 'داروخانه ج', 'داروخانه د', 'داروخانه دور'],
         'address': ['تهران، خیابان یک', None, None, None, 'شیراز'],
@@ -68,19 +70,19 @@ def write_dataset(root):
         'mobile': [None] * 5,
         'town': ['تهران', 'تهران', 'تهران', 'تهران', 'شیراز'],
         'province': ['تهران'] * 4 + ['فارس'],
-        'warehouse_id': [7, 7, 7, 7, None],
+        'warehouse_id': pd.array([7, 7, 7, 7, None], dtype='Int64'),
         'warehouse_title': ['انبار ۷'] * 4 + [None],
-    }).to_csv(root / 'pharmacies.csv', index=False)
+    })
+    return SourceData(
+        customers=customers, sales=sales, products=products,
+        generic_mapping={3: 'GEN-100', 5: 'GEN-100'},
+        stock=pd.DataFrame(stock, columns=['WareHouse_ID', 'ProductMain_ID', 'available']),
+        pharmacies=pharmacies, orders=orders)
 
 
 # Build a service on the generated dataset.
 def build_service(root):
-    write_dataset(root)
-    return RecommendationService.build(
-        customers_path=root / 'customers.csv', sales_path=root / 'sales.csv',
-        mapping_path=root / 'mapping.json', products_path=root / 'products.csv',
-        stock_path=root / 'stock.csv', pharmacies_path=root / 'pharmacies.csv',
-        orders_path=root / 'orders.csv', feedback_path=root / 'feedback.sqlite')
+    return RecommendationService.build(make_source(), feedback_path=root / 'feedback.sqlite')
 
 
 # Verify the JSON views produced for each page of the website.
@@ -204,7 +206,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(liked[0]['vote'], 'like')
         self.service.record_events(10, [{'event': 'clear', 'product_id': product}])
 
-    def test_history_uses_exported_orders(self):
+    def test_history_uses_orders(self):
         history = self.assertJson(self.service.history(10, limit=3))
         self.assertEqual(history['total'], 20)
         dates = [order['date'] for order in history['items']]
@@ -275,7 +277,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(S._trend_change(3, 100, 2, 0), {"growthPercent": None, "isNew": False})
 
     def test_missing_catalog_is_empty(self):
-        self.assertEqual(load_catalog(Path(self.tmp.name) / 'absent.csv'), {})
+        self.assertEqual(load_catalog(None), {})
 
 
 # Verify routing, status codes and model loading through HTTP.
@@ -325,13 +327,30 @@ class ApiTests(unittest.TestCase):
         from api import create_app
 
         def broken():
-            raise FileNotFoundError('Data/SalesResult.csv')
+            raise DatabaseUnavailable("Can't connect to the database at 127.0.0.1:6033")
 
         with TestClient(create_app(broken, background=False)) as client:
             health = client.get('/rec-api/health').json()
             self.assertEqual(health['status'], 'error')
-            self.assertIn('SalesResult.csv', health['error'])
+            self.assertIn("Can't connect", health['error'])
             self.assertEqual(client.get('/rec-api/meta').status_code, 503)
+
+    # While the database can't be reached, the build is tried again.
+    def test_unreachable_database_is_retried(self):
+        from api import ModelState
+
+        attempts = []
+
+        def flaky():
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise DatabaseUnavailable('tunnel closed')
+            return 'service'
+
+        state = ModelState()
+        state.load(flaky, retry_seconds=0)
+        self.assertEqual((state.status, state.error, state.service, len(attempts)),
+                         ('ready', None, 'service', 3))
 
 
 if __name__ == '__main__':

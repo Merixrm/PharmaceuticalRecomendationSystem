@@ -2,13 +2,16 @@
 # Pharmacy Recommendation System - Docker Compose
 #
 # Two services:
-#   api - the Python recommendation engine (api.py), reads ./Data
+#   api - the Python recommendation engine (api.py); it reads its data
+#         when it starts, from the sales database (read-only) or from the
+#         CSV files in ./Data, as DATA_SOURCE in .env says
 #   web - the website (web-base44), served by nginx; it forwards
 #         /rec-api/ requests to the api service
-# and one tool, run on demand (profile "tools"):
-#   refresh - the read-only incremental export from the sales database into
-#             ./Data, with the api image (see scripts/refresh_data.sh):
-#             docker compose run --rm refresh
+# and one tool, run on demand (profile "tools"), for DATA_SOURCE=csv:
+#   refresh - writes the CSV files in ./Data from the database (read-only),
+#             with the api image: docker compose run --rm refresh
+# scripts/refresh_data.sh restarts api (e.g. nightly) so it reads current
+# data (DATA_SOURCE in .env: "database", the default, or "csv").
 #
 # On the build machine (after changing the code and IMAGE_TAG):
 #   docker compose build && docker compose push
@@ -17,8 +20,8 @@
 #   docker compose up -d
 #
 # Settings are read from a .env file next to this file (see .env.example).
-# Both machines need `docker login cr.samiansoft.com`. The server also
-# needs the private Data/ files next to this file (see README).
+# Both machines need `docker login cr.samiansoft.com`. The api container
+# must reach the database (see README, "Database access from Docker").
 # ======================================================================
 
 services:
@@ -31,15 +34,24 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     image: cr.samiansoft.com/pharmacuticalrs-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
     pull_policy: missing
-    # The exported CSV files, read at start. Mounted read-write because the
-    # API writes the feedback log here (Data/feedback.sqlite: users' likes,
-    # dislikes and clicks; back it up, it is not rebuilt from the database).
+    # .env holds the DB_* settings; generic_overrides.csv the checked generic
+    # corrections. Data/ is read-write: the API writes the feedback log there
+    # (Data/feedback.sqlite: users' likes, dislikes and clicks; back it up,
+    # it is not rebuilt from the database).
     volumes:
       - ./Data:/app/Data
+      - ./.env:/app/.env:ro
+      - ./generic_overrides.csv:/app/generic_overrides.csv:ro
+    # The database as seen from the container. By default the host itself
+    # (host.docker.internal), where an SSH tunnel listens on DB_PORT; set
+    # DOCKER_DB_HOST in .env when the server reaches the database directly.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # The sales dates are local times: the API counts the days since a
     # purchase with the same clock.
     environment:
       TZ: ${TZ:-Asia/Tehran}
+      DB_HOST: ${DOCKER_DB_HOST:-host.docker.internal}
     # The API logs every request; keep the logs from growing without limit.
     logging:
       driver: json-file
@@ -51,10 +63,9 @@ services:
       - "8000"
     restart: unless-stopped
 
-  # Read-only export from the sales database into ./Data (never started by
-  # "docker compose up"). Host networking reaches the SSH tunnel that
-  # scripts/refresh_data.sh opens on the host's 127.0.0.1; .env holds the
-  # DB_* settings and generic_overrides.csv the checked generic corrections.
+  # Writes the CSV files in ./Data from the database, for DATA_SOURCE=csv
+  # (never started by "docker compose up"). Host networking reaches an SSH
+  # tunnel on the host's 127.0.0.1.
   refresh:
     image: cr.samiansoft.com/pharmacuticalrs-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
     pull_policy: missing
@@ -66,7 +77,7 @@ services:
       - ./Data:/app/Data
       - ./.env:/app/.env:ro
       - ./generic_overrides.csv:/app/generic_overrides.csv:ro
-    command: ["sh", "-c", "python src/db_export.py --incremental && python src/db_export.py --review"]
+    command: ["python", "src/database.py", "--save-csv", "--review"]
 
   web:
     build: ./web-base44

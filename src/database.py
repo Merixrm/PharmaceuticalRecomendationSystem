@@ -1,14 +1,20 @@
-"""Export model inputs and website data from the sales database to Data/.
+"""Read the model's and the website's data straight from the sales database.
 
 Reads the SQL Server database configured in .env (DB_HOST, DB_PORT, DB_USER,
-DB_PASSWORD, DB_NAME), usually through an SSH tunnel, with read-only queries.
-Writes the files the pipeline already reads (SalesResult.csv, Customers.csv),
-the real generic mapping, and the product, stock, pharmacy and order files
-used by the website.
+DB_PASSWORD, DB_NAME; environment variables of the same name win), usually
+through an SSH tunnel, with read-only queries. load_from_database returns every
+table the model and the website need as in-memory DataFrames; nothing is
+written to disk. With DATA_SOURCE "database" the API calls it each time it
+builds the model; with "csv" it reads the files --save-csv writes.
+
+Run by hand:
+    python src/database.py              # read everything and print the row counts
+    python src/database.py --save-csv   # also write the tables as CSV files in Data/
+    python src/database.py --review     # also write Data/generic_review.csv for a pharmacist
 """
 
-import csv
-import json
+from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 
@@ -19,27 +25,20 @@ from config import (
     CATCH_ALL_GENERIC_NAME,
     CATCH_ALL_MIN_SHARE,
     CUSTOMER_COMPANY_TYPE,
-    CUSTOMERS_CSV,
-    DATA_DIR,
-    EXPORT_OVERLAP_DAYS,
-    EXPORT_START_DATE,
-    GENERIC_MAPPING_PATH,
+    DATA_START_DATE,
     GENERIC_OVERRIDES_CSV,
     GENERIC_REVIEW_CSV,
-    ORDERS_CSV,
-    PHARMACIES_CSV,
-    PRODUCTS_CSV,
     RIAL_PER_TOMAN,
-    SALES_CSV,
+    SALES_CHUNK_ROWS,
+    SALES_COLUMNS,
     SERVING_WAREHOUSE_DAYS,
-    STOCK_CSV,
 )
 from products import own_group
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 # ----------------------------------------------------------------------
-# Queries. Every query only reads, and uses NOLOCK so that the export never
+# Queries. Every query only reads, and uses NOLOCK so that reading never
 # blocks the live database. %(name)s values are passed as parameters.
 # ----------------------------------------------------------------------
 
@@ -131,20 +130,42 @@ def read_env(path=ENV_PATH):
     return values
 
 
+# The database could not be reached or a query failed on the way; the API
+# retries the build later (see api.py).
+class DatabaseUnavailable(RuntimeError):
+    pass
+
+
+# Return the DB_* settings: environment variables win over the .env file
+# (a missing .env file is fine when the environment has them all).
+def db_settings(env_path=ENV_PATH):
+    path = Path(env_path)
+    settings = read_env(path) if path.exists() else {}
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"):
+        if os.environ.get(key):
+            settings[key] = os.environ[key]
+    return settings
+
+
 # Open a connection with the DB_* settings; fail clearly when one is missing.
 def connect(env_path=ENV_PATH):
     import pymssql
 
-    settings = read_env(env_path)
+    settings = db_settings(env_path)
     missing = [key for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME")
                if not settings.get(key)]
     if missing:
         raise RuntimeError(f"Set {', '.join(missing)} in {env_path}.")
-    return pymssql.connect(
-        server=settings["DB_HOST"], port=int(settings["DB_PORT"]),
-        user=settings["DB_USER"], password=settings["DB_PASSWORD"],
-        database=settings["DB_NAME"], login_timeout=30, timeout=3600, charset="UTF-8",
-    )
+    try:
+        return pymssql.connect(
+            server=settings["DB_HOST"], port=int(settings["DB_PORT"]),
+            user=settings["DB_USER"], password=settings["DB_PASSWORD"],
+            database=settings["DB_NAME"], login_timeout=30, timeout=3600, charset="UTF-8",
+        )
+    except pymssql.Error as error:
+        raise DatabaseUnavailable(
+            f"Can't connect to the database at {settings['DB_HOST']}:{settings['DB_PORT']} "
+            f"(is the SSH tunnel open?): {error}") from error
 
 
 # Run a query and return its rows as a DataFrame.
@@ -172,17 +193,6 @@ def to_toman(rial):
     if rial is None or pd.isna(rial):
         return None
     return int(round(float(rial) / RIAL_PER_TOMAN))
-
-
-# Format a quantity without a trailing ".0" when it is a whole number.
-def format_qty(qty):
-    value = float(qty)
-    return str(int(value)) if value.is_integer() else str(value)
-
-
-# Format a timestamp like the sales CSV: "2025-03-29 10:33:03.140".
-def format_date(value):
-    return pd.Timestamp(value).isoformat(sep=" ", timespec="milliseconds")
 
 
 # ----------------------------------------------------------------------
@@ -263,173 +273,150 @@ def serving_warehouses(orders, days=SERVING_WAREHOUSE_DAYS):
 
 
 # ----------------------------------------------------------------------
-# Writing
+# Reading the tables
 # ----------------------------------------------------------------------
 
-# Write a file through a temporary sibling so readers never see a partial file.
-def _replace(path, write):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    write(temporary)
-    temporary.replace(path)
+# Every table the model and the website read, as read from the database.
+@dataclass
+class SourceData:
+    customers: pd.DataFrame    # MainAccount_ID, LatitudePoint, LongitudePoint, CompanyType_ID, DepID
+    sales: pd.DataFrame        # SALES_COLUMNS: paid purchase lines, CreateDate as datetime
+    products: pd.DataFrame     # catalog: name, generic_code, generic_name, generic_id, category,
+                               # producer, is_active, is_deleted, price_toman, consumer_price_toman
+    generic_mapping: dict      # product ID -> generic group ("GEN-<code>" or "P-<id>")
+    stock: pd.DataFrame        # WareHouse_ID, ProductMain_ID, available
+    pharmacies: pd.DataFrame   # profile, warehouse_id, warehouse_title
+    orders: pd.DataFrame       # SalesOrders_ID, MainAccount_ID, CreateDate, WareHouse_ID, status,
+                               # net_amount_toman
 
 
-# Return the date from which an incremental export reads the sales again:
-# overlap_days before the newest exported sale ("YYYY-MM-DD"), or None when
-# there is no exported sales file to extend.
-def incremental_start(sales_path, overlap_days=EXPORT_OVERLAP_DAYS):
-    path = Path(sales_path)
-    if not path.exists():
-        return None
-    newest = None
-    with open(path, newline="", encoding="utf-8") as handle:
-        for row in csv.reader(handle):
-            if row and (newest is None or row[-1] > newest):
-                newest = row[-1]
-    if newest is None:
-        return None
-    return (pd.Timestamp(newest).normalize() - pd.Timedelta(days=overlap_days)).strftime("%Y-%m-%d")
+# Give the sales lines compact types: integer IDs, float quantities, datetimes.
+def _typed_sales(frame):
+    return frame.astype({"SalesOrders_ID": "int64", "MainAccount_ID": "int64",
+                         "ProductMain_ID": "int64", "Qty": "float64"}).assign(
+        CreateDate=pd.to_datetime(frame["CreateDate"]))
 
 
-# Stream the sales lines into the headerless sales CSV and return the row count.
-# With keep_before, the existing lines before that date are kept and only the
-# sales from it on are read from the database (an incremental export).
-def export_sales(conn, path, start, company_type, keep_before=None):
-    count = 0
-
-    def write(temporary):
-        nonlocal count
-        with open(temporary, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.writer(handle)
-            if keep_before is not None:
-                # Dates are ISO text, so text order is date order.
-                with open(path, newline="", encoding="utf-8") as existing:
-                    for row in csv.reader(existing):
-                        if row and row[-1] < keep_before:
-                            writer.writerow(row)
-                            count += 1
-            cursor = conn.cursor()
-            cursor.execute(SALES_SQL, {"start": keep_before or start, "company_type": company_type})
-            for order_id, pharmacy_id, product_id, qty, created in cursor:
-                writer.writerow([order_id, pharmacy_id, product_id, format_qty(qty), format_date(created)])
-                count += 1
-
-    _replace(path, write)
-    return count
+# Read the paid purchase lines in chunks of chunk_rows, so that only one chunk
+# at a time is held as Python objects.
+def read_sales(conn, start=DATA_START_DATE, company_type=CUSTOMER_COMPANY_TYPE,
+               chunk_rows=SALES_CHUNK_ROWS):
+    cursor = conn.cursor()
+    cursor.execute(SALES_SQL, {"start": start, "company_type": company_type})
+    parts = []
+    while True:
+        rows = cursor.fetchmany(chunk_rows)
+        if not rows:
+            break
+        parts.append(_typed_sales(pd.DataFrame(rows, columns=SALES_COLUMNS)))
+    if not parts:
+        return _typed_sales(pd.DataFrame(columns=SALES_COLUMNS))
+    return pd.concat(parts, ignore_index=True)
 
 
-# Write a DataFrame as a CSV with a header row.
-def write_csv(frame, path):
-    _replace(path, lambda temporary: frame.to_csv(temporary, index=False, encoding="utf-8"))
-
-
-# Group the products into generics, then write the catalog and the mapping.
-def write_products(products, products_path, mapping_path, overrides_path=GENERIC_OVERRIDES_CSV):
-    mapping = real_generic_mapping(products, overrides=load_overrides(overrides_path))
-    products["generic_id"] = products["ProductMain_ID"].map(mapping)
-    mapping = dict(zip(products["ProductMain_ID"].astype(int), products["generic_id"]))
-    _replace(mapping_path, lambda temporary: temporary.write_text(
-        json.dumps({str(k): v for k, v in sorted(mapping.items())}, indent=2) + "\n", encoding="utf-8"))
-    write_csv(products, products_path)
-
-
-# Regroup an exported catalog with the current grouping rules, without the
-# database, and return the number of products.
-def regroup(products_path=PRODUCTS_CSV, mapping_path=GENERIC_MAPPING_PATH):
-    products = pd.read_csv(products_path, dtype={"generic_code": str}, low_memory=False)
-    for column in ("price_toman", "consumer_price_toman"):
-        products[column] = products[column].astype("Int64")
-    write_products(products, products_path, mapping_path)
-    return len(products)
-
-
-# Write the list of products that look misgrouped (see src/name_check.py),
-# leaving out products already in the overrides; return the number of rows.
-def write_review(products_path=PRODUCTS_CSV, sales_path=SALES_CSV, review_path=GENERIC_REVIEW_CSV,
-                 overrides_path=GENERIC_OVERRIDES_CSV):
-    from name_check import review_groups
-
-    products = pd.read_csv(products_path, dtype={"generic_code": str}, low_memory=False)
-    sales = pd.read_csv(sales_path, header=None, usecols=[2], names=["ProductMain_ID"])
-    counts = sales["ProductMain_ID"].value_counts().to_dict()
-    review = review_groups(products, counts, skip=set(load_overrides(overrides_path)))
-    write_csv(review, review_path)
-    return len(review)
-
-
-# Export every file and return the number of rows written per file. With
-# incremental=True, sales and orders older than EXPORT_OVERLAP_DAYS before
-# the newest exported sale are kept from the existing files and only the
-# newer ones are read again, which keeps the database load small; the other
-# files are small and always read in full.
-def export_all(conn, output_dir=DATA_DIR, start=EXPORT_START_DATE,
-               company_type=CUSTOMER_COMPANY_TYPE, log=print, incremental=False):
-    output_dir = Path(output_dir)
-    paths = {name: output_dir / Path(default).name for name, default in (
-        ("sales", SALES_CSV), ("customers", CUSTOMERS_CSV), ("mapping", GENERIC_MAPPING_PATH),
-        ("products", PRODUCTS_CSV), ("stock", STOCK_CSV), ("pharmacies", PHARMACIES_CSV),
-        ("orders", ORDERS_CSV))}
-    since = None
-    if incremental and paths["orders"].exists():
-        since = incremental_start(paths["sales"])
-        if since is not None and since <= start:
-            since = None
-        log(f"Incremental export: sales and orders from {since}." if since
-            else "No earlier export to extend: exporting everything.")
-    params = {"start": since or start, "company_type": company_type}
-    counts = {}
-
-    log("Products ...")
+# Read the product catalog with prices in Toman, and group the products into
+# generics (hand-checked overrides applied); return the catalog and mapping.
+def read_products(conn, overrides_path=GENERIC_OVERRIDES_CSV):
     products = read_frame(conn, PRODUCTS_SQL)
+    products["ProductMain_ID"] = products["ProductMain_ID"].astype("int64")
     for column in ("name", "generic_code", "generic_name", "category", "producer"):
         products[column] = products[column].map(clean_text)
+    for column in ("is_active", "is_deleted"):
+        products[column] = products[column].fillna(False).astype(bool)
     products["price_toman"] = products.pop("price_rial").map(to_toman).astype("Int64")
     products["consumer_price_toman"] = products.pop("consumer_price_rial").map(to_toman).astype("Int64")
-    write_products(products, paths["products"], paths["mapping"])
-    counts["products"] = len(products)
+    mapping = real_generic_mapping(products, overrides=load_overrides(overrides_path))
+    products["generic_id"] = products["ProductMain_ID"].map(mapping)
+    return products, mapping
 
-    log("Customers ...")
-    customers = read_frame(conn, CUSTOMERS_SQL, params)
+
+# Read the served pharmacies' locations.
+def read_customers(conn, company_type=CUSTOMER_COMPANY_TYPE):
+    customers = read_frame(conn, CUSTOMERS_SQL, {"company_type": company_type})
+    customers["MainAccount_ID"] = customers["MainAccount_ID"].astype("int64")
     for column in ("LatitudePoint", "LongitudePoint"):
         customers[column] = pd.to_numeric(customers[column], errors="coerce")
-    write_csv(customers, paths["customers"])
-    counts["customers"] = len(customers)
+    return customers
 
-    log("Orders ...")
-    orders = read_frame(conn, ORDERS_SQL, params)
+
+# Read the order headers with their status and paid total in Toman.
+def read_orders(conn, start=DATA_START_DATE, company_type=CUSTOMER_COMPANY_TYPE):
+    orders = read_frame(conn, ORDERS_SQL, {"start": start, "company_type": company_type})
+    orders = orders.astype({"SalesOrders_ID": "int64", "MainAccount_ID": "int64"})
+    orders["WareHouse_ID"] = orders["WareHouse_ID"].astype("Int64")
+    orders["CreateDate"] = pd.to_datetime(orders["CreateDate"])
     orders["status"] = orders["status"].map(clean_text)
     orders["net_amount_toman"] = orders.pop("net_amount_rial").map(to_toman).astype("Int64")
-    orders["CreateDate"] = orders["CreateDate"].map(format_date)
-    if since is not None:
-        kept = pd.read_csv(paths["orders"], low_memory=False)
-        kept = kept[kept["CreateDate"].astype(str) < since]
-        orders = pd.concat([kept.astype({"net_amount_toman": "Int64"}), orders], ignore_index=True)
-    write_csv(orders, paths["orders"])
-    counts["orders"] = len(orders)
+    return orders
 
-    log("Pharmacies ...")
-    pharmacies = read_frame(conn, PHARMACIES_SQL, params)
+
+# Read the pharmacy profiles with the serving warehouse picked from orders.
+def read_pharmacies(conn, orders, company_type=CUSTOMER_COMPANY_TYPE):
+    pharmacies = read_frame(conn, PHARMACIES_SQL, {"company_type": company_type})
+    pharmacies["MainAccount_ID"] = pharmacies["MainAccount_ID"].astype("int64")
     for column in ("name", "address", "phone", "mobile", "town", "province"):
         pharmacies[column] = pharmacies[column].map(clean_text)
     warehouses = read_frame(conn, WAREHOUSES_SQL)
+    warehouses["WareHouse_ID"] = warehouses["WareHouse_ID"].astype("Int64")
     warehouses["warehouse_title"] = warehouses["warehouse_title"].map(clean_text)
     pharmacies = pharmacies.join(serving_warehouses(orders), on="MainAccount_ID")
     pharmacies["warehouse_id"] = pharmacies["warehouse_id"].astype("Int64")
-    pharmacies = pharmacies.merge(warehouses.rename(columns={"WareHouse_ID": "warehouse_id"}),
-                                  on="warehouse_id", how="left")
-    write_csv(pharmacies, paths["pharmacies"])
-    counts["pharmacies"] = len(pharmacies)
+    return pharmacies.merge(warehouses.rename(columns={"WareHouse_ID": "warehouse_id"}),
+                            on="warehouse_id", how="left")
 
-    log("Stock ...")
+
+# Read the sellable stock per warehouse and product.
+def read_stock(conn):
     stock = read_frame(conn, STOCK_SQL)
-    stock["available"] = pd.to_numeric(stock["available"]).map(format_qty)
-    write_csv(stock, paths["stock"])
-    counts["stock"] = len(stock)
+    return stock.astype({"WareHouse_ID": "int64", "ProductMain_ID": "int64"}).assign(
+        available=pd.to_numeric(stock["available"]).astype("float64"))
 
-    log("Sales lines (the largest query) ...")
-    counts["sales"] = export_sales(conn, paths["sales"], start, company_type, keep_before=since)
-    return counts
+
+# Read every table from the database. Without conn, a connection is opened
+# with the .env settings and closed again. A failure of the connection or of
+# a query is raised as DatabaseUnavailable.
+def load_from_database(conn=None, start=DATA_START_DATE, company_type=CUSTOMER_COMPANY_TYPE,
+                overrides_path=GENERIC_OVERRIDES_CSV, log=print):
+    if conn is None:
+        with connect() as connection:
+            return load_from_database(connection, start, company_type, overrides_path, log)
+    import pymssql
+
+    try:
+        log("Reading products ...")
+        products, mapping = read_products(conn, overrides_path)
+        log("Reading customers ...")
+        customers = read_customers(conn, company_type)
+        log("Reading orders ...")
+        orders = read_orders(conn, start, company_type)
+        log("Reading pharmacies ...")
+        pharmacies = read_pharmacies(conn, orders, company_type)
+        log("Reading stock ...")
+        stock = read_stock(conn)
+        log("Reading sales lines (the largest query) ...")
+        sales = read_sales(conn, start, company_type)
+    except pymssql.Error as error:
+        raise DatabaseUnavailable(f"Reading from the database failed: {error}") from error
+    log(f"Read {len(sales):,} sales lines, {len(orders):,} orders, {len(products):,} products.")
+    return SourceData(customers=customers, sales=sales, products=products,
+                      generic_mapping=mapping, stock=stock, pharmacies=pharmacies, orders=orders)
+
+
+# ----------------------------------------------------------------------
+# Review list for a pharmacist
+# ----------------------------------------------------------------------
+
+# Write the list of products that look misgrouped (see src/name_check.py),
+# leaving out products already in the overrides; return the number of rows.
+def write_review(source, review_path=GENERIC_REVIEW_CSV, overrides_path=GENERIC_OVERRIDES_CSV):
+    from name_check import review_groups
+
+    counts = source.sales["ProductMain_ID"].value_counts().to_dict()
+    review = review_groups(source.products, counts, skip=set(load_overrides(overrides_path)))
+    path = Path(review_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    review.to_csv(path, index=False, encoding="utf-8")
+    return len(review)
 
 
 if __name__ == "__main__":
@@ -438,33 +425,24 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--start", default=EXPORT_START_DATE,
-                        help="First invoice date to export (YYYY-MM-DD).")
-    parser.add_argument("--output-dir", default=str(DATA_DIR),
-                        help="Folder to write the files to.")
-    parser.add_argument("--incremental", action="store_true",
-                        help=f"Read only the sales and orders of the last {EXPORT_OVERLAP_DAYS} "
-                             "days before the newest exported sale again (for scheduled runs).")
-    parser.add_argument("--regroup", action="store_true",
-                        help="Only regroup the exported Products.csv into generics "
-                             "(no database needed).")
+    parser.add_argument("--start", default=DATA_START_DATE,
+                        help="First invoice date to read (YYYY-MM-DD).")
+    parser.add_argument("--save-csv", action="store_true",
+                        help="Write the tables as CSV files in Data/ (read when DATA_SOURCE is csv).")
     parser.add_argument("--review", action="store_true",
-                        help="Only list the products that look misgrouped in "
-                             "generic_review.csv for a pharmacist (no database needed).")
+                        help=f"Write the products that look misgrouped to {GENERIC_REVIEW_CSV} "
+                             "for a pharmacist.")
     args = parser.parse_args()
-    output_dir = Path(args.output_dir)
-    if args.regroup:
-        count = regroup(output_dir / PRODUCTS_CSV.name, output_dir / GENERIC_MAPPING_PATH.name)
-        print(f"Regrouped {count:,} products.")
-    if args.review:
-        count = write_review(output_dir / PRODUCTS_CSV.name, output_dir / SALES_CSV.name,
-                             output_dir / GENERIC_REVIEW_CSV.name)
-        print(f"Listed {count:,} products to check in {output_dir / GENERIC_REVIEW_CSV.name}.")
-    if args.regroup or args.review:
-        raise SystemExit
     began = time.time()
-    with connect() as connection:
-        result = export_all(connection, args.output_dir, args.start, incremental=args.incremental)
-    for name, rows in result.items():
-        print(f"  {name:11s} {rows:>12,} rows")
+    data = load_from_database(start=args.start)
+    for name in ("customers", "sales", "products", "stock", "pharmacies", "orders"):
+        print(f"  {name:11s} {len(getattr(data, name)):>12,} rows")
+    if args.save_csv:
+        from csv_store import save_csv
+
+        save_csv(data)
+        print("Wrote the CSV files in Data/.")
+    if args.review:
+        count = write_review(data)
+        print(f"Listed {count:,} products to check in {GENERIC_REVIEW_CSV}.")
     print(f"Done in {time.time() - began:.0f}s.")
