@@ -61,6 +61,7 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 │   ├── basket.py                  # Basket pairs, multi-item rules and the basket model
 │   ├── engine.py                  # The engine served to the website (homepage, reorders, basket)
 │   ├── feedback.py                # Local log of the website's events and like / dislike votes
+│   ├── cart.py                    # Each pharmacy's cart on the website, kept across reloads
 │   ├── site_data.py               # Sales, neighbors, generic groups and rules for the other pages
 │   ├── association_rules.py       # FP-Growth mining of the generic rules page
 │   ├── products.py                # Generic groups of the products, blocked products
@@ -69,9 +70,10 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 │   ├── data_source.py             # Picks the data source (DATA_SOURCE: database or csv)
 │   ├── database.py                # Reads the data straight from the sales database (read-only)
 │   ├── csv_store.py               # Writes the tables as CSV files in Data/ and reads them back
+│   ├── local_store.py             # Keeps the processed data and the trained model across restarts
 │   └── name_check.py              # Lists products whose name disagrees with their generic group
 ├── tests/                         # Unit tests on small generated data
-├── Data/                          # Feedback log, review list, CSV files (private, not in Git)
+├── Data/                          # Local store, saved model, feedback log, CSV files (private, not in Git)
 └── web-base44/                    # Web front-end (Node.js / React), with its Dockerfile
 ```
 
@@ -127,6 +129,23 @@ To write the CSV files by hand (with the database reachable):
 
 The files keep the format of the earlier exports: `Customers.csv`, `SalesResult.csv` (no header row: `SalesOrders_ID`, `MainAccount_ID`, `ProductMain_ID`, `Qty`, `CreateDate`), `Products.csv`, `Stock.csv`, `Pharmacies.csv` and `Orders.csv`, with the columns listed in [What is read](#what-is-read). Each file is written next to its target and then moved into place, so a reader never sees a half-written file. `Customers.csv` and `SalesResult.csv` are required; without the others the website shows less (no names, prices, stock or order status).
 
+### Local store: data and model kept across restarts
+
+The data and the trained model live in memory while the API runs; [`src/local_store.py`](src/local_store.py) also keeps them on disk, so a restart does not lose them:
+
+| File | Contents |
+| --- | --- |
+| `Data/local_store.sqlite` | The latest processed tables (customers, sales, products, stock, pharmacies, orders, generic groups), saved each time fresh data is read, and a `store_info` table: when and from where they were saved, and when the model was saved |
+| `Data/model.pkl` | The trained model |
+
+When the API starts:
+
+1. **A saved model exists and no rebuild was asked:** it is loaded in seconds, without reading the database. This is every ordinary restart (a crash, a reboot, `docker compose restart api`).
+2. **The first start, a rebuild request, or a code change:** the API reads fresh data from `DATA_SOURCE`, saves it in `Data/local_store.sqlite`, trains (about 15 minutes) and saves the model. [`scripts/refresh_data.sh`](scripts/refresh_data.sh) asks for a rebuild by writing `Data/.rebuild`; to ask by hand: `./myenv/bin/python src/local_store.py --rebuild`, then restart the API. The saved model is tied to a fingerprint of the code in `src/`, so a new version never loads a model made by the old one.
+3. **The database can't be reached during a rebuild:** the API keeps serving the saved model and tries the rebuild again at its next start; without a saved model it trains on the data in the local store; with neither it retries every 5 minutes.
+
+`/rec-api/meta` reports `"model": "saved"` or `"built"`, `modelSavedAt` and `dataSource` (`database`, `csv`, or `local` when trained on the local store). `./myenv/bin/python src/local_store.py` prints what is saved. The users' likes and clicks stay in `Data/feedback.sqlite`, as before, and so does each pharmacy's cart on the website (`GET` / `PUT /rec-api/pharmacies/{id}/cart`, [`src/cart.py`](src/cart.py)): it is saved after every change and comes back after a page reload or a restart, even while the model is loading.
+
 ### Database access
 
 1. Fill in the `DB_*` settings in `.env` (see `.env.example`). Never commit `.env`: it holds the database password. Environment variables of the same name win over `.env`.
@@ -161,7 +180,7 @@ Each product is mapped to its generic group, for example `GEN-571` (furosemide 4
 
 ### Rebuild the model automatically
 
-[`scripts/refresh_data.sh`](scripts/refresh_data.sh) keeps the website current without manual work. It opens the SSH tunnel when needed; with `DATA_SOURCE=csv` it writes the CSV files from the database (and the review list); then it restarts the API, which reads the data again and rebuilds the model (the website shows a loading message meanwhile), waits until the model is ready (`REFRESH_HEALTH_URL`, at most `REFRESH_WAIT_MINUTES`) and closes the tunnel it opened.
+[`scripts/refresh_data.sh`](scripts/refresh_data.sh) keeps the website current without manual work. It opens the SSH tunnel when needed; with `DATA_SOURCE=csv` it writes the CSV files from the database (and the review list); then it asks for a rebuild and restarts the API, which reads the data again, saves it in the local store and rebuilds and saves the model (the website shows a loading message meanwhile), waits until the model is ready (`REFRESH_HEALTH_URL`, at most `REFRESH_WAIT_MINUTES`), checks that it was rebuilt (not the saved one kept because the database was down) and closes the tunnel it opened.
 
 1. Set up key-based SSH login to the tunnel server for the user that runs cron (`ssh-copy-id -p <ssh-port> <ssh-user>@<ssh-server>`), because cron can't type a password.
 2. In `.env`, set `DB_SSH_TUNNEL` (the ssh arguments of the tunnel, see `.env.example`) and, if the API does not run with Docker Compose, `REFRESH_RESTART_COMMAND=scripts/start_api.sh` ([`scripts/start_api.sh`](scripts/start_api.sh) stops the running API and starts it again in the background, logging to `api.log`) and `REFRESH_HEALTH_URL=http://127.0.0.1:8000/rec-api/health`. With `DATA_SOURCE=csv` the machine needs Python with `requirements.txt` installed to write the files (`REFRESH_PYTHON`, default `myenv`).
@@ -172,7 +191,7 @@ Each product is mapped to its generic group, for example `GEN-571` (furosemide 4
    30 3 * * * cd /path/to/PharmaceuticalRecomendationSystem && scripts/refresh_data.sh >> refresh.log 2>&1
    ```
 
-To start the API and the website automatically when the machine boots (without Docker), add these lines to the same crontab. [`scripts/start_api.sh`](scripts/start_api.sh) and [`scripts/start_web.sh`](scripts/start_web.sh) stop any running copy and start it again in the background (logs: `api.log`, `web.log`); the website script uses the Node.js installed with nvm, because cron's `PATH` does not include it. Run either script by hand to restart that service. With `DATA_SOURCE=database` the API reads the database when it starts, so at boot the tunnel must be open too (or the API retries every 5 minutes until it is).
+To start the API and the website automatically when the machine boots (without Docker), add these lines to the same crontab. [`scripts/start_api.sh`](scripts/start_api.sh) and [`scripts/start_web.sh`](scripts/start_web.sh) stop any running copy and start it again in the background (logs: `api.log`, `web.log`); the website script uses the Node.js installed with nvm, because cron's `PATH` does not include it. Run either script by hand to restart that service. At boot the API loads the saved model, so the tunnel is not needed then.
 
    ```cron
    @reboot cd /path/to/PharmaceuticalRecomendationSystem && scripts/start_api.sh >> startup.log 2>&1
@@ -279,7 +298,7 @@ Each method returns a list of dictionaries: `product_id`, `score` (the model's p
 
 ## Web API
 
-[`api.py`](api.py) serves the engine over HTTP for the website. It reads the data (from the configured `DATA_SOURCE`) and builds the model once, in a background thread, when the server starts, and keeps both in memory. [`src/service.py`](src/service.py) converts engine output into JSON and adds the website data read with it: product names, prices and producers, stock per warehouse, pharmacy profiles and order headers. All routes are under `/rec-api`, because the Base44 development proxy already uses `/api`.
+[`api.py`](api.py) serves the engine over HTTP for the website. It loads the saved model, or reads the data (from the configured `DATA_SOURCE`) and builds the model, in a background thread, when the server starts, and keeps both in memory. [`src/service.py`](src/service.py) converts engine output into JSON and adds the website data read with it: product names, prices and producers, stock per warehouse, pharmacy profiles and order headers. All routes are under `/rec-api`, because the Base44 development proxy already uses `/api`.
 
 | Method and path | Returns | Used by |
 | --- | --- | --- |
@@ -307,8 +326,8 @@ Things to know:
 
 - **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. Inactive and deleted products are never recommended; products without a price are, and are shown without one.
 - **No authentication.** Any caller can read any pharmacy's data by changing the ID. Keep the API on an internal network, and add login and a pharmacy check before exposing it (see [Limitations](#limitations)).
-- Purchase history, stock and prices are those read at startup (from the database or the CSV files); restart the API to show newer ones (`scripts/refresh_data.sh` does this every night).
-- The feedback log is the only file the API writes, in `Data/`; the sales database is only read, by `src/database.py`.
+- Purchase history, stock and prices are those read at the last rebuild (from the database or the CSV files); restart the API to show newer ones (`scripts/refresh_data.sh` does this every night).
+- The API writes only to `Data/`: the feedback log, the local store and the saved model; the sales database is only read, by `src/database.py`.
 - Run a single worker (`--workers 1`): each worker would build its own copy of the model.
 - To call the API from another origin, list it in `API_CORS_ORIGINS` (comma-separated). The website normally needs no CORS because it calls `/rec-api` on its own origin through a proxy.
 
@@ -355,7 +374,7 @@ Both images are built on one machine, pushed to the registry and pulled on the s
 | [`web-base44/nginx.conf`](web-base44/nginx.conf) | nginx site: client-side routes, `/rec-api/` proxy, caching, gzip |
 | [`web-base44/.dockerignore`](web-base44/.dockerignore) | Keeps `node_modules/`, `dist/` and `.env*` files out of the image |
 
-The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the `api` container must reach the sales database (see [Database access from Docker](#database-access-from-docker)). `Data/` is mounted read-write: the API keeps the users' likes, dislikes and clicks there, in `Data/feedback.sqlite`. It cannot be rebuilt from the sales database, so include it in the server's backups.
+The server needs **about 4 GB of free RAM** for the API (the model's build peaks at about 3.4 GB; 8 GB or more in total), and the `api` container must reach the sales database (see [Database access from Docker](#database-access-from-docker)). `Data/` is mounted read-write: the API keeps the users' likes, dislikes and clicks there, in `Data/feedback.sqlite`, and the local store and saved model (a few hundred MB to a few GB of disk). The feedback log cannot be rebuilt from the sales database, so include it in the server's backups.
 
 ### Settings (`.env`)
 
@@ -414,6 +433,8 @@ If the image can't be pulled (for example because the server isn't logged in to 
 
 ### Database access from Docker
 
+Ready-made server files: [`deploy/server.env`](deploy/server.env) (copy as `.env`, then fill in the `DB_*` values) and [`deploy/db-tunnel.service`](deploy/db-tunnel.service) (the permanent SSH tunnel as a systemd service; install steps inside).
+
 With `DATA_SOURCE=database`, the `api` container reads the database when it starts. (With `DATA_SOURCE=csv` it only reads `Data/`; the `refresh` service writes the files, with host networking, so a tunnel on the host's `127.0.0.1` is enough.) It uses the `DB_*` settings of `.env` (mounted read-only), except the host: that is `DOCKER_DB_HOST`, by default `host.docker.internal`, the server itself.
 
 - **Server reaches the database directly:** set `DOCKER_DB_HOST` and `DB_PORT` to the database.
@@ -453,7 +474,7 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
+The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the local store and the saved model, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
 ## Web Front-End (web-base44)
 
@@ -486,6 +507,8 @@ npm run dev
 | Problem | Cause and fix |
 | --- | --- |
 | `FileNotFoundError: Data/SalesResult.csv is missing` | `DATA_SOURCE` is `csv` but the files were not written yet: run `./myenv/bin/python src/database.py --save-csv`, or set `DATA_SOURCE=database`. |
+| The site shows old data after a refresh | The database was not reachable, so the API kept the saved model (`/rec-api/meta`: `"model": "saved"`, see its log). Open the tunnel and run `scripts/refresh_data.sh` again. |
+| The model should be rebuilt now | `./myenv/bin/python src/local_store.py --rebuild`, then restart the API (or run `scripts/refresh_data.sh`). |
 | `RuntimeError: Set DB_... in .env` | Fill in the missing database settings in `.env`. |
 | `DatabaseUnavailable: Can't connect to the database` | Check that the SSH tunnel is open and listening on `DB_HOST:DB_PORT` (`./myenv/bin/python src/database.py` tests it). The API retries every 5 minutes. |
 | `ValueError: Each invoice must have one CreateDate ...` | An invoice has lines with different timestamps; fix the source data. |

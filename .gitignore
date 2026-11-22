@@ -6,8 +6,8 @@
 # ----------------------------------------------------------------------
 # Private input data
 # Customer and sales records are confidential and must never be committed.
-# Everything src/db_export.py writes comes from the company database, so the
-# generated generic mapping is ignored as well.
+# Everything written to Data/ comes from the company database, so the
+# local store, the saved model and the CSV files are ignored as well.
 # ----------------------------------------------------------------------
 /Data/*.csv
 /Data/*.sqlite*
@@ -16,6 +16,8 @@
 /Data/*.tmp
 # Lock file of scripts/refresh_data.sh.
 /Data/.refresh.lock
+/Data/model.pkl
+/Data/.rebuild
 
 # ----------------------------------------------------------------------
 # Python bytecode and tool caches

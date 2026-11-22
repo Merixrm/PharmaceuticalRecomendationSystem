@@ -13,6 +13,14 @@ from pathlib import Path
 DATA_SOURCE = "database"
 DATA_DIR = Path(__file__).resolve().parent.parent / "Data"
 CSV_DIR = DATA_DIR
+# The project's own store (src/local_store.py), kept across restarts:
+# LOCAL_STORE_DB - SQLite file with the latest processed tables
+# MODEL_FILE     - the trained model, loaded in seconds at the next start
+# REBUILD_FLAG   - written by scripts/refresh_data.sh: the next start reads
+#                  fresh data and retrains instead of loading MODEL_FILE
+LOCAL_STORE_DB = DATA_DIR / "local_store.sqlite"
+MODEL_FILE = DATA_DIR / "model.pkl"
+REBUILD_FLAG = DATA_DIR / ".rebuild"
 # Hand-checked corrections of the database's generic codes (tracked in Git;
 # applied by src/database.py) and the list of suspicious products to check.
 GENERIC_OVERRIDES_CSV = DATA_DIR.parent / "generic_overrides.csv"

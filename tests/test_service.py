@@ -290,7 +290,8 @@ class ApiTests(unittest.TestCase):
         from api import create_app
         cls.tmp = tempfile.TemporaryDirectory()
         service = build_service(Path(cls.tmp.name))
-        cls.client_context = TestClient(create_app(lambda: service, background=False))
+        cls.client_context = TestClient(create_app(lambda: service, background=False,
+                                                   cart_path=Path(cls.tmp.name) / 'carts.sqlite'))
         cls.client = cls.client_context.__enter__()
 
     @classmethod
@@ -316,6 +317,32 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/rec-api/pharmacies/11/votes').json(), {'items': {}})
         bad = {'events': [{'type': 'purchase', 'productId': 1}]}
         self.assertEqual(self.client.post('/rec-api/pharmacies/11/events', json=bad).status_code, 422)
+
+    # A saved cart comes back after a reload, survives a new app (a restart),
+    # and an empty cart removes it; invalid items are refused.
+    def test_cart_is_kept(self):
+        from fastapi.testclient import TestClient
+        from api import create_app
+
+        self.assertEqual(self.client.get('/rec-api/pharmacies/10/cart').json(), {'items': [], 'updatedAt': None})
+        items = [{'productId': 1, 'qty': 2, 'product': {'id': 1, 'name': 'استامینوفن ۵۰۰', 'price': 12000}},
+                 {'productId': 4, 'qty': 1, 'product': {}}]
+        saved = self.client.put('/rec-api/pharmacies/10/cart', json={'items': items}).json()
+        self.assertEqual(saved['items'][0]['product']['name'], 'استامینوفن ۵۰۰')
+        self.assertEqual(self.client.get('/rec-api/pharmacies/10/cart').json()['items'], saved['items'])
+        self.assertEqual(self.client.get('/rec-api/pharmacies/11/cart').json()['items'], [])
+
+        def loading():
+            raise RuntimeError('still loading')
+
+        # Another app on the same file, with no model: the cart is still there.
+        path = Path(self.tmp.name) / 'carts.sqlite'
+        with TestClient(create_app(loading, background=False, cart_path=path)) as restarted:
+            self.assertEqual(len(restarted.get('/rec-api/pharmacies/10/cart').json()['items']), 2)
+        self.client.put('/rec-api/pharmacies/10/cart', json={'items': []})
+        self.assertEqual(self.client.get('/rec-api/pharmacies/10/cart').json()['items'], [])
+        bad = {'items': [{'productId': 1, 'qty': 0}]}
+        self.assertEqual(self.client.put('/rec-api/pharmacies/10/cart', json=bad).status_code, 422)
 
     def test_unknown_ids_and_invalid_input(self):
         self.assertEqual(self.client.get('/rec-api/pharmacies/999/suggestions').status_code, 404)

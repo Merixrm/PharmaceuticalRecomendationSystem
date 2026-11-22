@@ -3,9 +3,9 @@
 Run from the project root:
     ./myenv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
 
-The model is built in a background thread when the server starts, from data
-read straight from the sales database (src/database.py; .env holds the DB_*
-settings). Until it is ready, /rec-api/health reports "loading" and the data
+The model is loaded in a background thread when the server starts: the
+saved model in seconds (src/local_store.py), or, the first time and after a
+rebuild request, built from data read from DATA_SOURCE (src/data_source.py). Until it is ready, /rec-api/health reports "loading" and the data
 endpoints answer 503; while the database can't be reached it reports "error"
 and the build is retried every DB_RETRY_SECONDS. Interactive docs: /rec-api/docs.
 """
@@ -28,7 +28,8 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from config import DB_RETRY_SECONDS
+from cart import CartStore
+from config import DB_RETRY_SECONDS, FEEDBACK_DB
 from database import DatabaseUnavailable
 from service import RecommendationService
 
@@ -36,6 +37,13 @@ from service import RecommendationService
 API_PREFIX = "/rec-api"
 
 logger = logging.getLogger("rec-api")
+# Uvicorn configures only its own loggers: give this one a handler so the
+# model's progress (reading, saving, ready) reaches the server log.
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
 
 
 # Hold the model and its loading status, shared by every request.
@@ -52,8 +60,9 @@ class ModelState:
             try:
                 self.service = factory()
                 self.status, self.error = "ready", None
-                logger.info("Recommendation model ready (data source: %s).",
-                            getattr(self.service, "data_source", None))
+                logger.info("Recommendation model ready (data source: %s, model: %s).",
+                            getattr(self.service, "data_source", None),
+                            getattr(self.service, "model_state", None))
                 return
             except DatabaseUnavailable as error:
                 logger.error("The database can't be reached: %s", error)
@@ -93,9 +102,32 @@ class EventBatch(BaseModel):
     events: list[Event] = Field(default_factory=list, max_length=200)
 
 
-# Create the application; tests pass their own factory and load synchronously.
-def create_app(service_factory=RecommendationService.build, background=True):
+# One product in a pharmacy's cart: the website keeps a snapshot of the
+# product (name, price, ...) to show it without asking the API again.
+class CartItem(BaseModel):
+    productId: int
+    qty: float = Field(gt=0, le=100_000)
+    product: dict = Field(default_factory=dict)
+
+
+# A pharmacy's whole cart, saved after every change.
+class Cart(BaseModel):
+    items: list[CartItem] = Field(default_factory=list, max_length=500)
+
+
+# Create the application; tests pass their own factory and load synchronously,
+# and their own cart file (cart_path; default the feedback file in Data/).
+def create_app(service_factory=RecommendationService.start, background=True, cart_path=FEEDBACK_DB):
     state = ModelState()
+    carts = {}
+    carts_lock = threading.Lock()
+
+    # Open the cart store on first use, so that importing the app writes nothing.
+    def cart_store():
+        with carts_lock:
+            if "store" not in carts:
+                carts["store"] = CartStore(cart_path)
+            return carts["store"]
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -117,7 +149,7 @@ def create_app(service_factory=RecommendationService.build, background=True):
     origins = [o.strip() for o in os.environ.get("API_CORS_ORIGINS", "").split(",") if o.strip()]
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins,
-                           allow_methods=["GET", "POST"], allow_headers=["*"])
+                           allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
 
     # A temporary failure; the client may retry.
     @app.exception_handler(RuntimeError)
@@ -175,6 +207,19 @@ def create_app(service_factory=RecommendationService.build, background=True):
             {"event": e.type, "product_id": e.productId, "page": e.page,
              "recommendation_type": e.recommendationType, "rank": e.rank, "score": e.score,
              "reasons": e.reasons} for e in batch.events])
+
+    # The pharmacy's cart on the website, kept in the local feedback file so
+    # it survives page reloads and restarts; available while the model loads.
+    @router.get("/pharmacies/{pharmacy_id}/cart")
+    def get_cart(pharmacy_id: int):
+        return cart_store().get(pharmacy_id)
+
+    @router.put("/pharmacies/{pharmacy_id}/cart")
+    def save_cart(pharmacy_id: int, cart: Cart):
+        try:
+            return cart_store().save(pharmacy_id, [item.model_dump() for item in cart.items])
+        except ValueError as error:
+            raise HTTPException(413, detail=str(error)) from error
 
     @router.get("/pharmacies/{pharmacy_id}/votes")
     def votes(pharmacy_id: int):

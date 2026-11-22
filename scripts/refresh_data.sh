@@ -15,8 +15,12 @@
 #    (src/database.py --save-csv, read-only queries; with REFRESH_EXPORT_COMMAND
 #    set, e.g. "docker compose run --rm refresh" on a Docker server, that
 #    command instead of REFRESH_PYTHON).
-# 3. Restarts the API with REFRESH_RESTART_COMMAND from .env (default
-#    "docker compose restart api"); the new process reads the database.
+# 3. Writes Data/.rebuild and restarts the API with REFRESH_RESTART_COMMAND
+#    from .env (default "docker compose restart api"). Any other start loads
+#    the saved model in seconds (src/local_store.py); with Data/.rebuild the
+#    API reads fresh data, saves it in Data/local_store.sqlite, retrains and
+#    saves the model. If the database can't be reached, it keeps serving the
+#    saved model and tries again at its next start.
 # 4. Waits until REFRESH_HEALTH_URL reports the model "ready" (or "error"),
 #    at most REFRESH_WAIT_MINUTES, so that a tunnel opened in step 1 stays
 #    open while the API reads; then closes that tunnel again.
@@ -105,7 +109,8 @@ case "$data_source" in
     *) log "ERROR: DATA_SOURCE must be database or csv, not '$data_source'."; exit 1 ;;
 esac
 
-log "Restarting the API ($data_source): $restart"
+touch Data/.rebuild
+log "Restarting the API ($data_source, rebuild requested): $restart"
 bash -c "$restart"
 
 # The model's status ("loading", "ready" or "error"), or "down" while the API
@@ -120,7 +125,16 @@ deadline=$(( $(date +%s) + wait_minutes * 60 ))
 while :; do
     state=$(status)
     case "$state" in
-        ready) log "Done: the model was rebuilt on the current data."; exit 0 ;;
+        ready)
+            # "built": retrained on fresh data; "saved": the database was not
+            # reachable and the API serves the previous model.
+            model=$(curl -fsS --max-time 10 "${health_url%/health}/meta" 2>/dev/null \
+                | sed -n 's/.*"model" *: *"\([a-z]*\)".*/\1/p')
+            if [[ "$model" == built ]]; then
+                log "Done: the model was rebuilt on the current data."; exit 0
+            fi
+            log "WARNING: the API serves the previously saved model (the rebuild failed; see its log)."
+            exit 1 ;;
         error) log "ERROR: the API reports an error; see its log and $health_url."; exit 1 ;;
     esac
     if (( $(date +%s) >= deadline )); then

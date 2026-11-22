@@ -65,6 +65,11 @@ export const recApi = {
   events: (id, events) =>
     request(`/pharmacies/${id}/events`, { method: "POST", body: JSON.stringify({ events }) }),
   votes: (id) => request(`/pharmacies/${id}/votes`),
+  // The pharmacy's cart, kept by the API so it survives page reloads.
+  cart: (id) => request(`/pharmacies/${id}/cart`),
+  // keepalive lets the request finish while the page is being closed or reloaded.
+  saveCart: (id, items, keepalive = false) =>
+    request(`/pharmacies/${id}/cart`, { method: "PUT", body: JSON.stringify({ items }), keepalive }),
   history: (id, limit = 20, offset = 0) => request(`/pharmacies/${id}/history?${qs({ limit, offset })}`),
   // scope: "all", "bought" (generics the pharmacy bought) or "not_bought".
   nearbyTrends: (id, topN = 10, scope = "all") =>
