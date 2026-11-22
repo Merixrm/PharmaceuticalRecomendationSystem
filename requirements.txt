@@ -32,5 +32,5 @@ uvicorn[standard]==0.54.0
 # Test client used by tests/test_service.py for the API routes.
 httpx==0.28.1
 
-# SQL Server driver used by src/db_export.py to read the sales database.
+# SQL Server driver used by src/database.py to read the sales database.
 pymssql==2.4.4

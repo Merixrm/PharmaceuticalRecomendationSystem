@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import logging
 import math
 import re
 import time
@@ -11,6 +12,9 @@ import pandas as pd
 from config import (
     NEIGHBOR_RADIUS_KM,
     FEEDBACK_DB,
+    LOCAL_STORE_DB,
+    MODEL_FILE,
+    REBUILD_FLAG,
     FEEDBACK_IN_MODEL,
     REMINDER_LIMIT,
     REORDER_PAGE_REMINDERS,
@@ -22,6 +26,8 @@ from config import (
     TREND_WINDOW_DAYS,
 )
 from data_source import data_source, load_data
+from database import DatabaseUnavailable
+import local_store
 from engine import ProductEngine
 from feedback import FeedbackStore
 from site_data import load_site_data
@@ -218,6 +224,8 @@ class RecommendationService:
         self.profiles = profiles or {}
         self.build_seconds = build_seconds
         self.data_source = None
+        self.model_state = None    # "built" at this start, or "saved" (loaded from MODEL_FILE)
+        self.model_saved_at = None
 
         self._stock = stock or {}
         self._stock_total = {}
@@ -254,13 +262,65 @@ class RecommendationService:
         self._previous = self._build_recent_purchases(
             sales, end - window if end is not None else None, window)
 
-    # Read the data from the configured DATA_SOURCE (or take source, a
-    # database.SourceData) and train the engine on it.
+    # The saved model leaves out the feedback connection (opened again on loading).
+    def __getstate__(self):
+        return {**self.__dict__, "feedback": None}
+
+    # Start the service: load the saved model in seconds when there is one for
+    # this code and no rebuild was asked (scripts/refresh_data.sh asks one);
+    # otherwise read fresh data from DATA_SOURCE, save it in the local store,
+    # train, and save the model. When the database can't be reached, keep the
+    # saved model, or train on the local store's data; the rebuild is then
+    # tried again at the next start.
     @classmethod
-    def build(cls, source=None, *, verbose=False, feedback_path=FEEDBACK_DB):
+    def start(cls, *, feedback_path=FEEDBACK_DB, model_path=MODEL_FILE, store_path=LOCAL_STORE_DB,
+              rebuild_flag=REBUILD_FLAG, log=None):
+        log = log or logging.getLogger("rec-api").info
+        rebuild = local_store.rebuild_requested(rebuild_flag)
+        saved = local_store.load_model(model_path, store_path, log=log)
+        if saved is not None and not rebuild:
+            log("Loaded the saved model.")
+            return saved._attach(feedback_path, store_path)
+
+        origin = data_source()
+        try:
+            source = load_data(origin, log=log)
+        except DatabaseUnavailable as error:
+            if saved is not None:
+                log(f"{error} Serving the saved model; the rebuild is tried at the next start.")
+                return saved._attach(feedback_path, store_path)
+            source = local_store.load_data(store_path)
+            if source is None:
+                raise
+            log(f"{error} Training on the data saved in the local store.")
+            origin = "local"
+        else:
+            log("Saving the data in the local store ...")
+            local_store.save_data(source, origin, store_path)
+
+        log("Training the model ...")
+        service = cls.build(source, origin=origin, feedback_path=feedback_path)
+        log("Saving the model ...")
+        local_store.save_model(service, model_path, store_path)
+        if origin != "local":
+            local_store.clear_rebuild(rebuild_flag)
+        service.model_state = "built"
+        service.model_saved_at = local_store.store_info(store_path).get("model_saved_at")
+        return service
+
+    # Reconnect a loaded model to the feedback log and note where it came from.
+    def _attach(self, feedback_path, store_path):
+        self.feedback = FeedbackStore(feedback_path)
+        self.model_state = "saved"
+        self.model_saved_at = local_store.store_info(store_path).get("model_saved_at")
+        return self
+
+    # Read the data from the configured DATA_SOURCE (or take source, a
+    # database.SourceData, read from origin) and train the engine on it.
+    @classmethod
+    def build(cls, source=None, *, origin="given", verbose=False, feedback_path=FEEDBACK_DB):
         started = time.monotonic()
         feedback = FeedbackStore(feedback_path)
-        origin = "given"
         if source is None:
             origin = data_source()
             source = load_data(origin, log=print if verbose else (lambda _message: None))
@@ -349,7 +409,9 @@ class RecommendationService:
             "neighborRadiusKm": NEIGHBOR_RADIUS_KM,
             "trendMinNeighbors": TREND_MIN_NEIGHBORS,
             "buildSeconds": self.build_seconds,
-            "dataSource": self.data_source,   # "database" or "csv": where the data was read
+            "dataSource": self.data_source,   # "database", "csv" or "local": where the data was read
+            "model": getattr(self, "model_state", None),   # "built" at this start or "saved"
+            "modelSavedAt": getattr(self, "model_saved_at", None),
         }
 
     # A pharmacy is known if it is a customer or has sales.
