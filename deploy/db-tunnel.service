@@ -4,8 +4,8 @@
 # Install on the server:
 #   1. Key-based login (asks the SSH password once):
 #        sudo ssh-keygen -t ed25519
-#        sudo ssh-copy-id -p 3590 <ssh-user>@<ssh-server>
-#   2. Replace <ssh-user>@<ssh-server> below, then:
+#        sudo ssh-copy-id -p 3590 m.ramezanzadeh@80.75.10.133
+#   2. then:
 #        sudo cp deploy/db-tunnel.service /etc/systemd/system/
 #        sudo systemctl daemon-reload
 #        sudo systemctl enable --now db-tunnel
@@ -23,7 +23,7 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p 3590 -L 172.17.0.1:6033:192.168.11.41:1433 <ssh-user>@<ssh-server>
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p 3590 -L 172.17.0.1:6033:192.168.11.41:1433  m.ramezanzadeh@80.75.10.133
 Restart=always
 RestartSec=10
 
