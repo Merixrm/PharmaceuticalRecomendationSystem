@@ -71,6 +71,7 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 │   ├── database.py                # Reads the data straight from the sales database (read-only)
 │   ├── csv_store.py               # Writes the tables as CSV files in Data/ and reads them back
 │   ├── local_store.py             # Keeps the processed data and the trained model across restarts
+│   ├── db_store.py                # Optional copy of the processed data in a database schema (DB_STORE_SCHEMA)
 │   └── name_check.py              # Lists products whose name disagrees with their generic group
 ├── tests/                         # Unit tests on small generated data
 ├── Data/                          # Local store, saved model, feedback log, CSV files (private, not in Git)
@@ -145,6 +146,15 @@ When the API starts:
 3. **The database can't be reached during a rebuild:** the API keeps serving the saved model and tries the rebuild again at its next start; without a saved model it trains on the data in the local store; with neither it retries every 5 minutes.
 
 `/rec-api/meta` reports `"model": "saved"` or `"built"`, `modelSavedAt` and `dataSource` (`database`, `csv`, or `local` when trained on the local store). `./myenv/bin/python src/local_store.py` prints what is saved. The users' likes and clicks stay in `Data/feedback.sqlite`, as before, and so does each pharmacy's cart on the website (`GET` / `PUT /rec-api/pharmacies/{id}/cart`, [`src/cart.py`](src/cart.py)): it is saved after every change and comes back after a page reload or a restart, even while the model is loading.
+
+### Copy of the processed data in the database
+
+With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=rec`), each time the API reads fresh data it also saves the processed tables, the same ones as `Data/local_store.sqlite` (customers, sales, products, stock, pharmacies, orders, generic_mapping), in that schema of the database `DB_NAME` names, with a `store_info` table: when, from where and how many rows. [`src/db_store.py`](src/db_store.py) creates the schema and the tables when they are missing and replaces the whole set at once, so a reader never sees half of it. Without the setting nothing is written to the database.
+
+- The database user needs `CREATE SCHEMA` (or an existing schema), `CREATE TABLE` and write access to that schema.
+- `Data/local_store.sqlite` stays: the API reads its data back from there, never from the schema.
+- It adds about 4 minutes to a rebuild over an SSH tunnel (5 million sales rows). If it fails, the API logs a `WARNING` and builds the model anyway.
+- To check what is saved: `./myenv/bin/python src/db_store.py`. To copy the local store into the schema now, without a rebuild: `./myenv/bin/python src/db_store.py --push`.
 
 ### Database access
 
@@ -392,6 +402,7 @@ cp .env.example .env    # then edit the values
 | `PIP_INDEX_URL` | official PyPI | Python package index of the API image build; only for networks that block PyPI's file host |
 | `DB_*` | | Database settings, read by the `api` container (see [Database access](#database-access)) |
 | `DATA_SOURCE` | `database` | `database` or `csv` (see [Input Data](#input-data)) |
+| `DB_STORE_SCHEMA` | empty | Also save the processed data in this schema of `DB_NAME` (see [Copy of the processed data in the database](#copy-of-the-processed-data-in-the-database)) |
 | `DOCKER_DB_HOST` | `host.docker.internal` | The database host as seen from the `api` container |
 
 Both machines must be logged in to the registry:
@@ -474,7 +485,7 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the local store and the saved model, the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
+The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the local store and the saved model, the copy in the database schema (settings, column types, rows; without a database), the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
 ## Web Front-End (web-base44)
 
