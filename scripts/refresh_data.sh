@@ -82,7 +82,7 @@ if ! port_open "$db_host" "$db_port"; then
     fi
     log "Opening the SSH tunnel ..."
     # shellcheck disable=SC2086  # DB_SSH_TUNNEL holds several ssh arguments.
-    ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 $tunnel &
+    ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 $tunnel 9>&- &
     tunnel_pid=$!
     for _ in $(seq 1 30); do
         port_open "$db_host" "$db_port" && break
@@ -111,7 +111,9 @@ esac
 
 touch Data/.rebuild
 log "Restarting the API ($data_source, rebuild requested): $restart"
-bash -c "$restart"
+# 9>&-: the restarted API outlives this script and must not inherit the
+# lock, or every later refresh (cron's too) would be skipped.
+bash -c "$restart" 9>&-
 
 # The model's status ("loading", "ready" or "error"), or "down" while the API
 # does not answer yet.
