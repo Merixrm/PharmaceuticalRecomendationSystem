@@ -27,6 +27,7 @@ from config import (
 )
 from data_source import data_source, load_data
 from database import DatabaseUnavailable
+import db_store
 import local_store
 from engine import ProductEngine
 from feedback import FeedbackStore
@@ -297,6 +298,8 @@ class RecommendationService:
         else:
             log("Saving the data in the local store ...")
             local_store.save_data(source, origin, store_path)
+            # A copy in the database's own schema, when DB_STORE_SCHEMA is set.
+            db_store.save_configured(source, origin, log=log)
 
         log("Training the model ...")
         service = cls.build(source, origin=origin, feedback_path=feedback_path)
