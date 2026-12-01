@@ -5,8 +5,8 @@
 #   api - the Python recommendation engine (api.py); it reads its data
 #         when it starts, from the sales database (read-only) or from the
 #         CSV files in ./Data, as DATA_SOURCE in .env says; with
-#         DB_STORE_SCHEMA set it also saves the processed data in that
-#         schema of the database
+#         DB_STORE_SCHEMA set it saves its outputs and the website's
+#         feedback in that schema of the database
 #   web - the website (web-base44), served by nginx; it forwards
 #         /rec-api/ requests to the api service
 # and one tool, run on demand (profile "tools"), for DATA_SOURCE=csv:

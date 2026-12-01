@@ -26,7 +26,7 @@ class LocalStoreTests(unittest.TestCase):
         self.paths = {"feedback_path": root / "feedback.sqlite", "model_path": root / "model.pkl",
                       "store_path": root / "local_store.sqlite", "rebuild_flag": root / ".rebuild"}
         self.reads = 0
-        self.copies = 0
+        self.exports = 0
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -67,13 +67,13 @@ class LocalStoreTests(unittest.TestCase):
         self.reads += 1
         return make_source()
 
-    # Start the service; the copy in the database schema is faked (self.copies).
+    # Start the service; writing its outputs to the database schema is faked (self.exports).
     def start(self, read=None):
         with mock.patch.object(service_module, "data_source", return_value="database"), \
                 mock.patch.object(service_module, "load_data", side_effect=read or self.fake_read), \
-                mock.patch.object(service_module.db_store, "save_configured") as copy:
+                mock.patch.object(service_module.db_store, "export_in_background") as export:
             started = RecommendationService.start(log=lambda _: None, **self.paths)
-        self.copies += copy.call_count
+        self.exports += export.call_count
         return started
 
     # The first start builds and saves; the next loads the saved model without
@@ -93,8 +93,8 @@ class LocalStoreTests(unittest.TestCase):
         third = self.start()
         self.assertEqual((third.meta()["model"], self.reads), ("built", 2))
         self.assertFalse(self.paths["rebuild_flag"].exists())
-        # Each fresh read is also copied to the database schema, a reload is not.
-        self.assertEqual(self.copies, 2)
+        # Each built model's outputs go to the database schema, a reloaded one's not again.
+        self.assertEqual(self.exports, 2)
 
     # With the database down, a rebuild keeps the saved model and stays requested.
     def test_unreachable_database_keeps_saved_model(self):
@@ -113,8 +113,8 @@ class LocalStoreTests(unittest.TestCase):
         local_store.save_data(make_source(), "database", self.paths["store_path"])
         started = self.start(down)
         self.assertEqual((started.meta()["model"], started.meta()["dataSource"]), ("built", "local"))
-        # Data that came from the local store is not copied back.
-        self.assertEqual(self.copies, 0)
+        # A model built on the local store's data is new: its outputs are written too.
+        self.assertEqual(self.exports, 1)
 
 
 if __name__ == "__main__":

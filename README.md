@@ -71,7 +71,7 @@ The repository also contains **`web-base44/`**, the web front-end of the pharmac
 │   ├── database.py                # Reads the data straight from the sales database (read-only)
 │   ├── csv_store.py               # Writes the tables as CSV files in Data/ and reads them back
 │   ├── local_store.py             # Keeps the processed data and the trained model across restarts
-│   ├── db_store.py                # Optional copy of the processed data in a database schema (DB_STORE_SCHEMA)
+│   ├── db_store.py                # The model's outputs and the feedback in a database schema (DB_STORE_SCHEMA)
 │   └── name_check.py              # Lists products whose name disagrees with their generic group
 ├── tests/                         # Unit tests on small generated data
 ├── Data/                          # Local store, saved model, feedback log, CSV files (private, not in Git)
@@ -147,14 +147,31 @@ When the API starts:
 
 `/rec-api/meta` reports `"model": "saved"` or `"built"`, `modelSavedAt` and `dataSource` (`database`, `csv`, or `local` when trained on the local store). `./myenv/bin/python src/local_store.py` prints what is saved. The users' likes and clicks stay in `Data/feedback.sqlite`, as before, and so does each pharmacy's cart on the website (`GET` / `PUT /rec-api/pharmacies/{id}/cart`, [`src/cart.py`](src/cart.py)): it is saved after every change and comes back after a page reload or a restart, even while the model is loading.
 
-### Copy of the processed data in the database
+### The model's outputs in the database
 
-With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=rec`), each time the API reads fresh data it also saves the processed tables, the same ones as `Data/local_store.sqlite` (customers, sales, products, stock, pharmacies, orders, generic_mapping), in that schema of the database `DB_NAME` names, with a `store_info` table: when, from where and how many rows. [`src/db_store.py`](src/db_store.py) creates the schema and the tables when they are missing and replaces the whole set at once, so a reader never sees half of it. Without the setting nothing is written to the database.
+With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=rec`), [`src/db_store.py`](src/db_store.py) saves what the model produces, and the website's feedback, in that schema of the database `DB_NAME` names. It creates the schema and the tables when they are missing. Without the setting nothing is written to the database; the sales tables are only read either way.
 
+| Table | One row per | Kept |
+| --- | --- | --- |
+| `ModelRuns` | Model build: `RunDate`, `Status` (`writing`, `complete`, `failed`), data range, counts, `ModelVersion` | All runs |
+| `PharmacySuggestions` | Homepage suggestion of a pharmacy: `Position`, `RecommendationType`, `Rank`, `ProductMain_ID`, `GenericID`, `Score`, `ReasonCodes`, `ReasonText` | `REC_HISTORY_DAYS` (90) |
+| `ReorderReminders` | Product on a pharmacy's reorder list: `PurchaseCount`, `IntervalDays`, `LastPurchaseDate`, `DueDate`, `DaysUntilDue`, `OverdueDays`, `Score`, reasons | `REC_HISTORY_DAYS` (90) |
+| `BasketRules` | Rule between generic groups bought together: `Support`, `Confidence`, `Lift` | Latest run |
+| `BasketRuleItems` | Generic group on a rule's `antecedent` or `consequent` side, with its name | Latest run |
+| `SimilarPharmacies` | One of a pharmacy's 30 most alike pharmacies by what they buy: `Rank`, `SimilarMainAccount_ID`, `Similarity` | Latest run |
+| `UserFeedback` | Website event: `EventType` (`impression`, `click`, `add_to_cart`, `like`, `dislike`, `clear`), pharmacy, product, page, rank, score, reasons | All events |
+
+Every table but `UserFeedback` has a `RunID` that points to `ModelRuns`. Read only runs with `Status = 'complete'`, for example the latest suggestions:
+
+```sql
+SELECT s.* FROM rec.PharmacySuggestions s
+WHERE s.RunID = (SELECT MAX(RunID) FROM rec.ModelRuns WHERE Status = 'complete')
+```
+
+- **The outputs** are written after each build of the model (not when a saved model is loaded), in a background thread: the website serves the new model meanwhile. Writing every pharmacy's lists takes about 20 minutes. If it fails, the API logs a `WARNING` and the run is marked `failed`.
+- **The feedback** is still saved in `Data/feedback.sqlite` first; a background thread sends new events every `FEEDBACK_SYNC_SECONDS` (5). While the database can't be reached they wait in the file and are sent later, each exactly once (`SourceID` and `LocalEventID` are unique).
 - The database user needs `CREATE SCHEMA` (or an existing schema), `CREATE TABLE` and write access to that schema.
-- `Data/local_store.sqlite` stays: the API reads its data back from there, never from the schema.
-- It adds about 4 minutes to a rebuild over an SSH tunnel (5 million sales rows). If it fails, the API logs a `WARNING` and builds the model anyway.
-- To check what is saved: `./myenv/bin/python src/db_store.py`. To copy the local store into the schema now, without a rebuild: `./myenv/bin/python src/db_store.py --push`.
+- `./myenv/bin/python src/db_store.py` prints the latest runs and row counts; `--export` writes the saved model's outputs now, without a rebuild; `--sync-feedback` sends the events not sent yet.
 
 ### Database access
 
@@ -319,7 +336,7 @@ Each method returns a list of dictionaries: `product_id`, `score` (the model's p
 | `GET /rec-api/pharmacies/{id}/suggestions?top_n=12` | Homepage: the due reminders, then up to `top_n` suggestions without the pharmacy's cyclic products, re-ranked so one category does not fill the list (each further item of a category listed counts `SUGGESTION_DIVERSITY_DECAY` times less) | Dashboard, suggestions |
 | `POST /rec-api/pharmacies/{id}/cross-sell` | Body `{"products": [31376, ...], "top_n": 12}`; the due reminders not in the basket, then basket suggestions, each with a page `section` | New order |
 | `GET /rec-api/pharmacies/{id}/reorders` | One list: the due reminders and the other cyclic products due within 14 days or recently overdue, the longest overdue first | Reorder page, dashboard |
-| `POST /rec-api/pharmacies/{id}/events` | Body `{"events": [{"type", "productId", "page", "recommendationType", "rank", "score", "reasons"}]}`; `type` is `impression`, `click`, `add_to_cart`, `like`, `dislike` or `clear`. Stored in the local feedback log | All suggestion cards |
+| `POST /rec-api/pharmacies/{id}/events` | Body `{"events": [{"type", "productId", "page", "recommendationType", "rank", "score", "reasons"}]}`; `type` is `impression`, `click`, `add_to_cart`, `like`, `dislike` or `clear`. Stored in the local feedback log (and sent to `UserFeedback` with `DB_STORE_SCHEMA`) | All suggestion cards |
 | `GET /rec-api/pharmacies/{id}/votes` | The pharmacy's current votes, `{"items": {product ID: "like" \| "dislike"}}` | |
 | `GET /rec-api/pharmacies/{id}/history?limit=&offset=` | Orders, newest first, with status, paid total and paid lines | Purchase history, dashboard |
 | `GET /rec-api/pharmacies/{id}/nearby-trends?top_n=&scope=` | What the neighbors that bought anything in the last `TREND_WINDOW_DAYS` (`activeNeighborCount`) bought, per generic and category: `orderPercent`, the share of their order days that included it (the ranking; `barPercent` scales it to the top item), and `buyers` / `percent`, how many of them bought it; `growthPercent` / `isNew`, its change against the `TREND_WINDOW_DAYS` before (same neighbors); `yourOrderPercent`, the pharmacy's own share of its orders, and `belowArea` when that is under half the area's. `scope=bought` / `not_bought` keeps the generics the pharmacy ever bought / never bought (`counts` gives the size of each); `rising` lists up to `TREND_RISING_ITEMS` generics that are new in the area or grew by at least `TREND_RISING_MIN_GROWTH`%, bought by at least `TREND_RISING_MIN_SHARE` of the active neighbors; `hidden` below `TREND_MIN_NEIGHBORS` active neighbors | Nearby trends, dashboard |
@@ -337,7 +354,7 @@ Things to know:
 - **Only products in stock are recommended.** A product counts as in stock when the pharmacy's serving warehouse has sellable stock of it; a pharmacy without a known warehouse uses the stock of all warehouses. Inactive and deleted products are never recommended; products without a price are, and are shown without one.
 - **No authentication.** Any caller can read any pharmacy's data by changing the ID. Keep the API on an internal network, and add login and a pharmacy check before exposing it (see [Limitations](#limitations)).
 - Purchase history, stock and prices are those read at the last rebuild (from the database or the CSV files); restart the API to show newer ones (`scripts/refresh_data.sh` does this every night).
-- The API writes only to `Data/`: the feedback log, the local store and the saved model; the sales database is only read, by `src/database.py`.
+- The API writes to `Data/`: the feedback log, the local store and the saved model. The sales tables are only read, by `src/database.py`; with `DB_STORE_SCHEMA` set, the API also writes its outputs and the feedback in that schema only (see [The model's outputs in the database](#the-models-outputs-in-the-database)).
 - Run a single worker (`--workers 1`): each worker would build its own copy of the model.
 - To call the API from another origin, list it in `API_CORS_ORIGINS` (comma-separated). The website normally needs no CORS because it calls `/rec-api` on its own origin through a proxy.
 
@@ -402,7 +419,7 @@ cp .env.example .env    # then edit the values
 | `PIP_INDEX_URL` | official PyPI | Python package index of the API image build; only for networks that block PyPI's file host |
 | `DB_*` | | Database settings, read by the `api` container (see [Database access](#database-access)) |
 | `DATA_SOURCE` | `database` | `database` or `csv` (see [Input Data](#input-data)) |
-| `DB_STORE_SCHEMA` | empty | Also save the processed data in this schema of `DB_NAME` (see [Copy of the processed data in the database](#copy-of-the-processed-data-in-the-database)) |
+| `DB_STORE_SCHEMA` | empty | Save the model's outputs and the website's feedback in this schema of `DB_NAME` (see [The model's outputs in the database](#the-models-outputs-in-the-database)) |
 | `DOCKER_DB_HOST` | `host.docker.internal` | The database host as seen from the `api` container |
 
 Both machines must be logged in to the registry:
@@ -485,7 +502,7 @@ docker compose down        # stop and remove the container
 ./myenv/bin/python -m unittest discover -s tests -v
 ```
 
-The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the local store and the saved model, the copy in the database schema (settings, column types, rows; without a database), the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
+The tests use small, generated datasets and don't need the database, nor write to `Data/`. They cover the engine (profiles, basket signals, ranking, reminders, reasons), the feedback log, the evaluation helpers and time split, the database reader (with a stand-in connection), the CSV files and `DATA_SOURCE`, the local store and the saved model, the model's outputs and feedback in the database schema (with a stand-in connection), the generic name check, and the web service and API (`tests/test_service.py`; the HTTP tests are skipped when `fastapi` or `httpx` is not installed).
 
 ## Web Front-End (web-base44)
 

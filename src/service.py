@@ -298,8 +298,6 @@ class RecommendationService:
         else:
             log("Saving the data in the local store ...")
             local_store.save_data(source, origin, store_path)
-            # A copy in the database's own schema, when DB_STORE_SCHEMA is set.
-            db_store.save_configured(source, origin, log=log)
 
         log("Training the model ...")
         service = cls.build(source, origin=origin, feedback_path=feedback_path)
@@ -309,6 +307,9 @@ class RecommendationService:
             local_store.clear_rebuild(rebuild_flag)
         service.model_state = "built"
         service.model_saved_at = local_store.store_info(store_path).get("model_saved_at")
+        # The new outputs in the database schema (DB_STORE_SCHEMA), written in
+        # the background while the website already serves them.
+        db_store.export_in_background(service, log=log)
         return service
 
     # Reconnect a loaded model to the feedback log and note where it came from.

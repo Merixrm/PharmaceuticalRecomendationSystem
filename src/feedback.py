@@ -1,7 +1,8 @@
 """Record what users do with the recommendations on the website.
 
-Events are kept in a local SQLite file (FEEDBACK_DB, under Data/), never in
-the sales database, which is only read. Each event is one row: when, which
+Events are kept in a local SQLite file (FEEDBACK_DB, under Data/); with
+DB_STORE_SCHEMA set, src/db_store.py also sends them to that schema's
+UserFeedback table. Each event is one row: when, which
 pharmacy and product, what happened, and where the suggestion was shown:
 
 - "impression": the suggestion was shown;
