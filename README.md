@@ -149,7 +149,7 @@ When the API starts:
 
 ### The model's outputs in the database
 
-With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=rec`), [`src/db_store.py`](src/db_store.py) saves what the model produces, and the website's feedback, in that schema of the database `DB_NAME` names. It creates the schema and the tables when they are missing. Without the setting nothing is written to the database; the sales tables are only read either way.
+With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=ML`), [`src/db_store.py`](src/db_store.py) saves what the model produces, and the website's feedback, in that schema of the database `DB_NAME` names. It creates the schema and the tables when they are missing. Without the setting nothing is written to the database; the sales tables are only read either way.
 
 | Table | One row per | Kept |
 | --- | --- | --- |
@@ -164,8 +164,8 @@ With `DB_STORE_SCHEMA` set in `.env` (for example `DB_STORE_SCHEMA=rec`), [`src/
 Every table but `UserFeedback` has a `RunID` that points to `ModelRuns`. Read only runs with `Status = 'complete'`, for example the latest suggestions:
 
 ```sql
-SELECT s.* FROM rec.PharmacySuggestions s
-WHERE s.RunID = (SELECT MAX(RunID) FROM rec.ModelRuns WHERE Status = 'complete')
+SELECT s.* FROM ML.PharmacySuggestions s
+WHERE s.RunID = (SELECT MAX(RunID) FROM ML.ModelRuns WHERE Status = 'complete')
 ```
 
 - **The outputs** are written after each build of the model (not when a saved model is loaded), in a background thread: the website serves the new model meanwhile. Writing every pharmacy's lists takes about 20 minutes. If it fails, the API logs a `WARNING` and the run is marked `failed`.

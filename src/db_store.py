@@ -1,6 +1,6 @@
 """Save the model's outputs and the website's feedback in a database schema.
 
-With DB_STORE_SCHEMA set (in .env or the environment, e.g. "rec"), the
+With DB_STORE_SCHEMA set (in .env or the environment, e.g. "ML"), the
 schema of the database DB_NAME names gets these tables, created when missing:
 
     ModelRuns             one row per model build: when, which data, counts, status
@@ -495,7 +495,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     schema = store_schema()
     if schema is None:
-        raise SystemExit(f"Set DB_STORE_SCHEMA in {ENV_PATH} (e.g. DB_STORE_SCHEMA=rec).")
+        raise SystemExit(f"Set DB_STORE_SCHEMA in {ENV_PATH} (e.g. DB_STORE_SCHEMA=ML).")
     connection = connect()
     try:
         cur = connection.cursor()
