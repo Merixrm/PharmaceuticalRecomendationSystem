@@ -4,6 +4,5 @@
 *
 !api.py
 !requirements.txt
-!constraints.txt
 !src/
 src/**/__pycache__

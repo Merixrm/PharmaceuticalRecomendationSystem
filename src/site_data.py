@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from association_rules import build_rule_lookup, build_transaction_matrix, generate_rules, mine_frequent_itemsets
+from association_rules import build_transaction_matrix, generate_rules, mine_frequent_itemsets
 from data_preparation import load_and_merge
 from engine import release_memory
 from geospatial import build_neighbor_dict, build_pharmacy_locations
@@ -38,7 +38,7 @@ class SiteData:
 # Clean the sales, attach the customers and product grouping, and mine the
 # generic rules, from the tables read by src/database.py (a SourceData).
 def load_site_data(source):
-    customers, _, _, merged = load_and_merge(source.customers, source.sales)
+    customers, merged = load_and_merge(source.customers, source.sales)
     product_to_generic, generic_to_products = build_generic_mapping(
         merged["ProductMain_ID"].unique(), mapping=source.generic_mapping)
     blocked = load_blocked_products(source.products)
@@ -48,10 +48,10 @@ def load_site_data(source):
     release_memory()
 
     # The rules' intermediate tables are large: only the rule records are kept.
-    _, basket_df = build_transaction_matrix(sales, item_column="Generic_ID")
+    basket_df = build_transaction_matrix(sales, item_column="Generic_ID")
     rules = generate_rules(mine_frequent_itemsets(basket_df))
     del basket_df
-    rules_list, _ = build_rule_lookup(rules)
+    rules_list = rules.to_dict("records")
     del rules
     release_memory()
 

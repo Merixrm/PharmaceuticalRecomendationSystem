@@ -104,7 +104,6 @@ class ServiceTests(unittest.TestCase):
     def test_meta_and_pharmacy_profile(self):
         meta = self.assertJson(self.service.meta())
         self.assertEqual(meta['pharmacyCount'], 5)
-        self.assertFalse(meta['syntheticGenerics'])
         self.assertEqual(meta['dataSource'], 'given')   # tables passed in, not read
         self.assertEqual(meta['currency'], 'toman')
 

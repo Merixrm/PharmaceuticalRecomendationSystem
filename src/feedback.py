@@ -1,8 +1,7 @@
 """Record what users do with the recommendations on the website.
 
-Events are kept in a local SQLite file (FEEDBACK_DB, under Data/); with
-DB_STORE_SCHEMA set, src/db_store.py also sends them to that schema's
-UserFeedback table. Each event is one row: when, which
+Events are kept in a local SQLite file (FEEDBACK_DB, under Data/) only.
+Each event is one row: when, which
 pharmacy and product, what happened, and where the suggestion was shown:
 
 - "impression": the suggestion was shown;
@@ -25,7 +24,6 @@ import pandas as pd
 from config import FEEDBACK_DB, FEEDBACK_DISLIKE_DAYS
 
 EVENTS = ("impression", "click", "add_to_cart", "like", "dislike", "clear")
-VOTES = ("like", "dislike", "clear")
 COLUMNS = ["created_at", "pharmacy_id", "product_id", "event", "page",
            "recommendation_type", "rank", "score", "reasons"]
 
@@ -99,11 +97,6 @@ class FeedbackStore:
             frame = pd.read_sql_query(query, self._db, params=args)
         frame["created_at"] = pd.to_datetime(frame["created_at"])
         return frame
-
-    # Return the number of events of each type, for the API's summary.
-    def counts(self):
-        with self._lock:
-            return dict(self._db.execute("SELECT event, COUNT(*) FROM events GROUP BY event").fetchall())
 
     def close(self):
         with self._lock:

@@ -28,26 +28,17 @@ def load_sales(sales):
     return sales
 
 
-# Clean sales and attach customer details with a many-to-one join.
+# Clean sales and attach customer details with a many-to-one join; return the
+# customers and the merged sales rows.
 def load_and_merge(customers, sales):
     customers = load_customers(customers)
-    sales = load_sales(sales)
-
-    sales_clean = clean_sales(sales)
-
-    merged_data = sales_clean.merge(
+    merged_data = clean_sales(load_sales(sales)).merge(
         customers,
         on="MainAccount_ID",
         how="left",
         validate="many_to_one",
     )
-
-    # Keep only pharmacies that actually have sales history
-    merged_data = merged_data[
-        merged_data["MainAccount_ID"].isin(sales_clean["MainAccount_ID"].unique())
-    ]
-
-    return customers, sales, sales_clean, merged_data
+    return customers, merged_data
 
 
 # Keep valid positive purchases and remove duplicate sales rows.
@@ -101,4 +92,4 @@ def temporal_split(merged_data, split_ratio=TEMPORAL_SPLIT_RATIO):
     print(f"  Train invoices : {train_data['SalesOrders_ID'].nunique():,}  rows: {train_data.shape[0]:,}")
     print(f"  Test  invoices : {test_data['SalesOrders_ID'].nunique():,}  rows: {test_data.shape[0]:,}")
 
-    return train_data, test_data, cutoff_date
+    return train_data, test_data

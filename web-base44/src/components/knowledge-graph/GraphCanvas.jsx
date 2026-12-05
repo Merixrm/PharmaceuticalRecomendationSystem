@@ -179,7 +179,7 @@ export default function GraphCanvas({
   const endDrag = (e) => {
     dragRef.current = null;
     if (svgRef.current && e?.pointerId != null) {
-      try { svgRef.current.releasePointerCapture(e.pointerId); } catch (_) {}
+      try { svgRef.current.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
     }
   };
 
@@ -286,7 +286,6 @@ export default function GraphCanvas({
             const style = STROKE_BY_TYPE[e.type];
             const color = style.color || nodeById[e.source]?.color || "#94a3b8";
             const active = isEdgeActive(e);
-            const dim = hasFocus && !active;
             const op = edgeOpacity(e);
             const w = active && !ruleActive ? style.width + 1.6 : style.width;
             return (
@@ -302,7 +301,6 @@ export default function GraphCanvas({
             const p = positions[n.id];
             if (!p) return null;
             const r = NODE_R[n.type];
-            const active = isNodeActive(n.id);
             const sel = selectedId === n.id;
             const op = nodeOpacity(n);
             const showLabel = nodeShowLabel(n);

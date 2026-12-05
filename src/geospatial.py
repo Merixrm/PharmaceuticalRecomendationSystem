@@ -1,22 +1,9 @@
 """Validate pharmacy locations and find nearby pharmacies."""
 
 import numpy as np
-import pandas as pd
 from sklearn.neighbors import BallTree
 
 from config import EARTH_RADIUS, NEIGHBOR_RADIUS_KM
-
-
-# Report the share of active pharmacies with missing coordinates.
-def print_geospatial_summary(merged_data):
-    total_pharmacies = merged_data["MainAccount_ID"].nunique()
-    missing_location = merged_data[
-        merged_data["LatitudePoint"].isna() | merged_data["LongitudePoint"].isna()
-    ]["MainAccount_ID"].nunique()
-
-    print(f"Total Pharmacies: {total_pharmacies}")
-    print(f"Pharmacies without coordinates: {missing_location}")
-    print(f"Missing Location Ratio: {missing_location / total_pharmacies:.2%}")
 
 
 # Extract distinct pharmacy locations and remove missing, zero or out-of-range coordinates.
@@ -78,33 +65,3 @@ def build_neighbor_dict(pharmacy_locations, radius_km=NEIGHBOR_RADIUS_KM):
 
     return neighbor_dict
 
-
-# Print one pharmacy and its neighbors when locations are available.
-def print_neighbor_example(neighbor_dict):
-    if not neighbor_dict:
-        return
-    example_pharmacy = next(iter(neighbor_dict))
-    print("Pharmacy:", example_pharmacy)
-    print("Nearby Pharmacies:", neighbor_dict[example_pharmacy])
-
-
-# Convert the neighbor mapping into one row per pharmacy-neighbor pair.
-def build_neighbor_df(neighbor_dict):
-    neighbor_rows = []
-    for pharmacy, neighbors in neighbor_dict.items():
-        for neighbor in neighbors:
-            neighbor_rows.append([pharmacy, neighbor])
-
-    return pd.DataFrame(
-        neighbor_rows,
-        columns=["Pharmacy_ID", "Neighbor_ID"],
-    )
-
-
-# Summarize neighbor counts and report pharmacies without neighbors.
-def print_neighbor_summary(neighbor_dict, neighbor_df):
-    neighbor_counts = neighbor_df.groupby("Pharmacy_ID").size()
-    no_neighbor = sum(len(v) == 0 for v in neighbor_dict.values())
-
-    print("No Neighbours Pharmacies", no_neighbor)
-    print("Neighbour Count", neighbor_counts.describe())

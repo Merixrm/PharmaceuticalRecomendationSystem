@@ -133,11 +133,19 @@ def load_data(path=LOCAL_STORE_DB):
 # Trained model
 # ----------------------------------------------------------------------
 
+# Modules that are no part of the saved model: neither their classes nor
+# their results are in it, so changing them needs no rebuild (which takes
+# about two hours on a slow server).
+NOT_IN_MODEL = {"db_store.py", "evaluation.py", "name_check.py"}
+
+
 # Fingerprint of the code that defines the model's classes: a saved model
 # is only loaded by the code that made it.
 def code_fingerprint(src_dir=SRC_DIR):
     digest = hashlib.sha256()
     for path in sorted(Path(src_dir).glob("*.py")):
+        if path.name in NOT_IN_MODEL:
+            continue
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()[:16]

@@ -216,8 +216,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     source = load_data()
     with contextlib.redirect_stdout(io.StringIO()):
-        customers, _, _, merged = load_and_merge(source.customers, source.sales)
-        train, test, _ = temporal_split(merged)
+        customers, merged = load_and_merge(source.customers, source.sales)
+        train, test = temporal_split(merged)
         neighbors = build_neighbor_dict(build_pharmacy_locations(customers))
     allowed = set(merged["ProductMain_ID"].unique()) - load_blocked_products(source.products)
     del source

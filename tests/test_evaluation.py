@@ -34,7 +34,7 @@ class EvaluationTests(unittest.TestCase):
 
     # Whole invoices go to one side of the cutoff; a single date is rejected.
     def test_time_split(self):
-        train, test, _ = temporal_split(sales())
+        train, test = temporal_split(sales())
         self.assertEqual(set(train["SalesOrders_ID"]), {1, 2})
         self.assertEqual(set(test["SalesOrders_ID"]), {3, 4})
         same_day = sales().assign(CreateDate=pd.Timestamp("2025-01-01"))

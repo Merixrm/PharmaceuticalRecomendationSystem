@@ -62,6 +62,18 @@ class LocalStoreTests(unittest.TestCase):
         local_store.save_data(make_source(), "csv", self.paths["store_path"])
         self.assertEqual(local_store.store_info(self.paths["store_path"])["model_fingerprint"], "abc")
 
+    # Only the code in the model changes the fingerprint.
+    def test_fingerprint_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "engine.py").write_text("a = 1\n")
+            (src / "db_store.py").write_text("b = 1\n")
+            first = local_store.code_fingerprint(src)
+            (src / "db_store.py").write_text("b = 2\n")
+            self.assertEqual(local_store.code_fingerprint(src), first)
+            (src / "engine.py").write_text("a = 2\n")
+            self.assertNotEqual(local_store.code_fingerprint(src), first)
+
     # Read the data the way load_data would, counting the reads.
     def fake_read(self, _origin, log=None):
         self.reads += 1

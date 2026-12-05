@@ -29,7 +29,6 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from cart import CartStore
-import db_store
 from config import DB_RETRY_SECONDS, FEEDBACK_DB
 from database import DatabaseUnavailable
 from service import RecommendationService
@@ -118,10 +117,7 @@ class Cart(BaseModel):
 
 # Create the application; tests pass their own factory and load synchronously,
 # and their own cart file (cart_path; default the feedback file in Data/).
-# feedback_sync (default: background): send the website's events to the
-# database schema DB_STORE_SCHEMA as well (src/db_store.py).
-def create_app(service_factory=RecommendationService.start, background=True, cart_path=FEEDBACK_DB,
-               feedback_sync=None):
+def create_app(service_factory=RecommendationService.start, background=True, cart_path=FEEDBACK_DB):
     state = ModelState()
     carts = {}
     carts_lock = threading.Lock()
@@ -135,16 +131,12 @@ def create_app(service_factory=RecommendationService.start, background=True, car
 
     @asynccontextmanager
     async def lifespan(_app):
-        sync = db_store.start_feedback_sync(FEEDBACK_DB, log=logger.info) \
-            if (background if feedback_sync is None else feedback_sync) else None
         if background:
             threading.Thread(target=state.load, args=(service_factory, DB_RETRY_SECONDS),
                              name="model-loader", daemon=True).start()
         else:
             state.load(service_factory)
         yield
-        if sync is not None:
-            sync.stop()
 
     app = FastAPI(
         title="Pharmacy Recommendation API",
@@ -207,8 +199,7 @@ def create_app(service_factory=RecommendationService.start, background=True, car
     def reorders(pharmacy_id: int):
         return pharmacy_service(pharmacy_id).reorders(pharmacy_id)
 
-    # Events and votes are stored in the local feedback file; with
-    # DB_STORE_SCHEMA set they are also sent to its UserFeedback table.
+    # Events and votes are stored in the local feedback file.
     @router.post("/pharmacies/{pharmacy_id}/events")
     def events(pharmacy_id: int, batch: EventBatch):
         return pharmacy_service(pharmacy_id).record_events(pharmacy_id, [

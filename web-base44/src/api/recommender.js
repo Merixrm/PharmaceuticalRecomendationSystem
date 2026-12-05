@@ -61,10 +61,9 @@ export const recApi = {
       body: JSON.stringify({ products, top_n: topN }),
     }),
   reorders: (id) => request(`/pharmacies/${id}/reorders`),
-  // Feedback events (see src/lib/feedback.js) and the pharmacy's votes.
+  // Feedback events (see src/lib/feedback.js).
   events: (id, events) =>
     request(`/pharmacies/${id}/events`, { method: "POST", body: JSON.stringify({ events }) }),
-  votes: (id) => request(`/pharmacies/${id}/votes`),
   // The pharmacy's cart, kept by the API so it survives page reloads.
   cart: (id) => request(`/pharmacies/${id}/cart`),
   // keepalive lets the request finish while the page is being closed or reloaded.
@@ -78,8 +77,6 @@ export const recApi = {
   products: (query = "", limit = 24, offset = 0, pharmacyId, category) =>
     request(`/products?${qs({ query, limit, offset, pharmacy_id: pharmacyId, category })}`),
   categories: () => request("/categories"),
-  product: (id, pharmacyId) => request(`/products/${id}?${qs({ pharmacy_id: pharmacyId })}`),
-  rules: (limit = 50) => request(`/rules?${qs({ limit })}`),
 };
 
 // While the model is loading (503) keep retrying every 5 seconds for a few

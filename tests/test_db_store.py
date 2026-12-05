@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import db_store
-from feedback import FeedbackStore
 from service import RecommendationService
 from test_service import make_source
 
@@ -72,24 +71,24 @@ class DbStoreTests(unittest.TestCase):
     def test_store_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = Path(tmp) / ".env"
-            env.write_text("DB_STORE_SCHEMA=rec\n", encoding="utf-8")
+            env.write_text("DB_STORE_SCHEMA=Recommend\n", encoding="utf-8")
             with mock.patch.dict(db_store.os.environ, {}, clear=True):
-                self.assertEqual(db_store.store_schema(env), "rec")
+                self.assertEqual(db_store.store_schema(env), "Recommend")
                 self.assertIsNone(db_store.store_schema(Path(tmp) / "absent.env"))
             with mock.patch.dict(db_store.os.environ, {"DB_STORE_SCHEMA": ""}):
                 self.assertIsNone(db_store.store_schema(env))
-            with mock.patch.dict(db_store.os.environ, {"DB_STORE_SCHEMA": "rec]; DROP TABLE x;--"}):
+            with mock.patch.dict(db_store.os.environ, {"DB_STORE_SCHEMA": "Recommend]; DROP TABLE x;--"}):
                 with self.assertRaises(ValueError):
                     db_store.store_schema(env)
 
     # Every table is created only when missing, with its primary key.
     def test_ensure_tables(self):
         conn = FakeConnection()
-        db_store.ensure_tables(conn.cursor(), "rec")
+        db_store.ensure_tables(conn.cursor(), "Recommend")
         sql = "\n".join(statement for statement, _ in conn.statements)
         for table in ("ModelRuns", *db_store.COLUMNS):
-            self.assertIn(f"IF OBJECT_ID('[rec].[{table}]', 'U') IS NULL", sql)
-        self.assertIn("CONSTRAINT [PK_UserFeedback] PRIMARY KEY ([SourceID], [LocalEventID])", sql)
+            self.assertIn(f"IF OBJECT_ID('[Recommend].[{table}]', 'U') IS NULL", sql)
+        self.assertIn("CONSTRAINT [PK_CustomerSuggestions] PRIMARY KEY ([RunID], [MainAccount_ID], [Position])", sql)
 
     # Rows go out as ASCII JSON arrays: dates with milliseconds, Persian text escaped, NA as null.
     def test_json_rows(self):
@@ -104,11 +103,11 @@ class DbStoreTests(unittest.TestCase):
     # A run writes the lists of every pharmacy as the website shows them, then completes.
     def test_export_outputs(self):
         conn = FakeConnection()
-        counts = db_store.export_outputs(self.service, "rec", conn=conn, log=lambda _: None)
+        counts = db_store.export_outputs(self.service, "Recommend", conn=conn, log=lambda _: None)
         self.assertEqual(counts["run_id"], 7)
         columns = {table: [name for name, _ in cols] for table, cols in db_store.COLUMNS.items()}
 
-        suggestions = pd.DataFrame(conn.rows["PharmacySuggestions"], columns=columns["PharmacySuggestions"])
+        suggestions = pd.DataFrame(conn.rows["CustomerSuggestions"], columns=columns["CustomerSuggestions"])
         shown = self.service.suggestions(10, 12)["items"]
         mine = suggestions[suggestions["MainAccount_ID"] == 10].sort_values("Position")
         self.assertEqual(mine["ProductMain_ID"].tolist(), [item["productId"] for item in shown])
@@ -127,7 +126,7 @@ class DbStoreTests(unittest.TestCase):
         items = pd.DataFrame(conn.rows.get("BasketRuleItems", []), columns=columns["BasketRuleItems"])
         self.assertTrue(set(items["RuleID"]) <= set(rules["RuleID"]))
 
-        similar = pd.DataFrame(conn.rows["SimilarPharmacies"], columns=columns["SimilarPharmacies"])
+        similar = pd.DataFrame(conn.rows["SimilarCustomers"], columns=columns["SimilarCustomers"])
         self.assertFalse((similar["MainAccount_ID"] == similar["SimilarMainAccount_ID"]).any())
         self.assertTrue(similar.groupby("MainAccount_ID")["Rank"].apply(
             lambda r: list(r) == list(range(1, len(r) + 1))).all())
@@ -142,14 +141,14 @@ class DbStoreTests(unittest.TestCase):
 
         sql = [statement for statement, _ in conn.statements]
         self.assertTrue(any("SET Status = 'complete'" in s for s in sql))
-        self.assertTrue(any("DELETE FROM [rec].[PharmacySuggestions]" in s for s in sql))
+        self.assertTrue(any("DELETE FROM [Recommend].[CustomerSuggestions]" in s for s in sql))
 
     # A failure marks the run failed and removes its rows.
     def test_export_failure(self):
         conn = FakeConnection()
         with mock.patch.object(db_store, "similar_frame", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
-                db_store.export_outputs(self.service, "rec", conn=conn, log=lambda _: None)
+                db_store.export_outputs(self.service, "Recommend", conn=conn, log=lambda _: None)
         sql = [statement for statement, _ in conn.statements]
         self.assertTrue(any("SET Status = 'failed'" in s for s in sql))
         self.assertTrue(any("WHERE RunID = 7" in s for s in sql))
@@ -159,33 +158,11 @@ class DbStoreTests(unittest.TestCase):
         with mock.patch.object(db_store, "store_schema", return_value=None):
             self.assertIsNone(db_store.export_in_background(self.service))
         messages = []
-        with mock.patch.object(db_store, "store_schema", return_value="rec"), \
+        with mock.patch.object(db_store, "store_schema", return_value="Recommend"), \
                 mock.patch.object(db_store, "export_outputs", side_effect=RuntimeError("no access")):
             db_store.export_in_background(self.service, log=messages.append).join(10)
         self.assertIn("WARNING", messages[-1])
 
-    # Each event is sent once; the next call sends only newer ones.
-    def test_feedback_sync(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "feedback.sqlite"
-            store = FeedbackStore(path)
-            store.record(10, [{"event": "impression", "product_id": 1, "reasons": ["cycle"]},
-                              {"event": "dislike", "product_id": 2}])
-            sync = db_store.FeedbackSync("rec", path)
-            conn = FakeConnection()
-            self.assertEqual(sync.sync_once(conn), 2)
-            self.assertEqual(sync.sync_once(conn), 0)
-            store.record(10, [{"event": "click", "product_id": 1}])
-            self.assertEqual(sync.sync_once(conn), 1)
-            store.close()
-        sent = pd.DataFrame(conn.rows["UserFeedback"], columns=[n for n, _ in db_store.COLUMNS["UserFeedback"]])
-        self.assertEqual(sent["EventType"].tolist(), ["impression", "dislike", "click"])
-        self.assertEqual(sent["LocalEventID"].tolist(), [1, 2, 3])
-        self.assertEqual(sent["SourceID"].nunique(), 1)
-        self.assertEqual(sent["ReasonCodes"].iloc[0], "cycle")
-        self.assertTrue(sent["ReasonCodes"].iloc[1:].isna().all())
-        # Sending again never doubles a row: the insert skips existing keys.
-        self.assertTrue(all("WHERE NOT EXISTS" in s for s, _ in conn.statements if "UserFeedback" in s))
 
 
 if __name__ == "__main__":

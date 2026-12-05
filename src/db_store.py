@@ -1,15 +1,14 @@
-"""Save the model's outputs and the website's feedback in a database schema.
+"""Save the model's outputs in a database schema.
 
-With DB_STORE_SCHEMA set (in .env or the environment, e.g. "ML"), the
+With DB_STORE_SCHEMA set (in .env or the environment, e.g. "Recommend"), the
 schema of the database DB_NAME names gets these tables, created when missing:
 
     ModelRuns             one row per model build: when, which data, counts, status
-    PharmacySuggestions   each pharmacy's homepage suggestions, with score and reasons
+    CustomerSuggestions   each pharmacy's homepage suggestions, with score and reasons
     ReorderReminders      each pharmacy's reorder list: cycle, last purchase, due date
     BasketRules           rules between generic groups bought together
     BasketRuleItems       the generic groups on each side of a rule
-    SimilarPharmacies     each pharmacy's most alike pharmacies by what they buy
-    UserFeedback          the website's events (shown, clicked, added, liked, ...)
+    SimilarCustomers      each pharmacy's most alike pharmacies by what they buy
 
 After every build of the model (not when a saved model is loaded) a
 background thread writes one run: a ModelRuns row with Status "writing",
@@ -19,10 +18,7 @@ afterwards can be measured; rules and similar pharmacies only of the latest
 run. Writing every pharmacy's lists takes about 20 minutes; the website is
 ready meanwhile.
 
-Website events are saved in Data/feedback.sqlite first, as before; a
-background thread sends the new ones to UserFeedback every
-FEEDBACK_SYNC_SECONDS and, while the database can't be reached, keeps them
-and retries. Each event is sent once (SourceID + LocalEventID are unique).
+The website's events stay in the local Data/feedback.sqlite only.
 
 Unset, nothing is written to the database. The sales tables are only read.
 Rows go gzip-compressed as JSON and are unpacked by SQL Server (DECOMPRESS,
@@ -31,7 +27,6 @@ OPENJSON; SQL Server 2016 or later), which is faster over an SSH tunnel.
 Run by hand:
     python src/db_store.py                   # the latest runs and the tables' row counts
     python src/db_store.py --export          # write the saved model's outputs now
-    python src/db_store.py --sync-feedback   # send the events not sent yet
 """
 
 from datetime import datetime, timedelta
@@ -39,24 +34,21 @@ import gzip
 import os
 from pathlib import Path
 import re
-import sqlite3
 import threading
-import uuid
 
 import numpy as np
 import pandas as pd
 
-from config import FEEDBACK_DB, FEEDBACK_SYNC_RETRY_SECONDS, FEEDBACK_SYNC_SECONDS, REC_HISTORY_DAYS
-from database import ENV_PATH, connect, db_settings, read_env
+from config import FEEDBACK_DB, REC_HISTORY_DAYS
+from database import ENV_PATH, connect, read_env
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 CHUNK_ROWS = 50_000
 PHARMACY_BATCH = 500
-FEEDBACK_BATCH = 1000
 
 # Columns of every table but ModelRuns, and their primary keys.
 COLUMNS = {
-    "PharmacySuggestions": [
+    "CustomerSuggestions": [
         ("RunID", "INT"), ("MainAccount_ID", "BIGINT"), ("Position", "INT"),
         ("RecommendationType", "NVARCHAR(20)"), ("Rank", "INT"), ("ProductMain_ID", "BIGINT"),
         ("GenericID", "NVARCHAR(40)"), ("Score", "FLOAT"), ("ReasonCodes", "NVARCHAR(200)"),
@@ -73,22 +65,16 @@ COLUMNS = {
     "BasketRuleItems": [
         ("RunID", "INT"), ("RuleID", "INT"), ("Side", "NVARCHAR(12)"), ("GenericID", "NVARCHAR(40)"),
         ("GenericName", "NVARCHAR(400)")],
-    "SimilarPharmacies": [
+    "SimilarCustomers": [
         ("RunID", "INT"), ("MainAccount_ID", "BIGINT"), ("Rank", "INT"),
         ("SimilarMainAccount_ID", "BIGINT"), ("Similarity", "FLOAT")],
-    "UserFeedback": [
-        ("SourceID", "NVARCHAR(32)"), ("LocalEventID", "BIGINT"), ("EventDate", "DATETIME2(3)"),
-        ("MainAccount_ID", "BIGINT"), ("ProductMain_ID", "BIGINT"), ("EventType", "NVARCHAR(20)"),
-        ("Page", "NVARCHAR(200)"), ("RecommendationType", "NVARCHAR(20)"), ("Rank", "INT"),
-        ("Score", "FLOAT"), ("ReasonCodes", "NVARCHAR(200)")],
 }
 KEYS = {
-    "PharmacySuggestions": ("RunID", "MainAccount_ID", "Position"),
+    "CustomerSuggestions": ("RunID", "MainAccount_ID", "Position"),
     "ReorderReminders": ("RunID", "MainAccount_ID", "Position"),
     "BasketRules": ("RunID", "RuleID"),
     "BasketRuleItems": ("RunID", "RuleID", "Side", "GenericID"),
-    "SimilarPharmacies": ("RunID", "MainAccount_ID", "Rank"),
-    "UserFeedback": ("SourceID", "LocalEventID"),
+    "SimilarCustomers": ("RunID", "MainAccount_ID", "Rank"),
 }
 MODEL_RUNS = """(
     RunID INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
@@ -98,8 +84,8 @@ MODEL_RUNS = """(
     ModelVersion NVARCHAR(60) NULL, SuggestionRows INT NULL, ReminderRows INT NULL,
     RuleCount INT NULL, SimilarRows INT NULL, Error NVARCHAR(1000) NULL)"""
 # Tables written per run; a run's rows are removed with it.
-RUN_TABLES = ("PharmacySuggestions", "ReorderReminders", "BasketRules", "BasketRuleItems",
-              "SimilarPharmacies")
+RUN_TABLES = ("CustomerSuggestions", "ReorderReminders", "BasketRules", "BasketRuleItems",
+              "SimilarCustomers")
 # A run still "writing" after this long was cut off (e.g. by a restart).
 STALE_RUN = timedelta(hours=6)
 
@@ -155,18 +141,14 @@ def _json_rows(frame):
     return frame.to_json(orient="values", force_ascii=True)
 
 
-# Insert a frame (columns as in COLUMNS[table]); with skip_existing, rows whose
-# key is already there are left out. Returns the number of rows sent.
-def insert_rows(cursor, schema, table, frame, skip_existing=False):
+# Insert a frame (columns as in COLUMNS[table]); return the number of rows sent.
+def insert_rows(cursor, schema, table, frame):
     columns = COLUMNS[table]
     frame = frame[[name for name, _ in columns]]
     names = ", ".join(f"[{name}]" for name, _ in columns)
     shape = ", ".join(f"[{name}] {kind} '$[{i}]'" for i, (name, kind) in enumerate(columns))
     sql = (f"INSERT INTO [{schema}].[{table}] ({names}) SELECT {names} "
            f"FROM OPENJSON(CAST(DECOMPRESS(%s) AS VARCHAR(MAX))) WITH ({shape}) AS j")
-    if skip_existing:
-        match = " AND ".join(f"t.[{key}] = j.[{key}]" for key in KEYS[table])
-        sql += f" WHERE NOT EXISTS (SELECT 1 FROM [{schema}].[{table}] t WHERE {match})"
     for start in range(0, len(frame), CHUNK_ROWS):
         payload = gzip.compress(_json_rows(frame.iloc[start:start + CHUNK_ROWS]).encode("ascii"), 6)
         cursor.execute(sql, (payload,))
@@ -282,7 +264,7 @@ def export_outputs(service, schema, conn=None, log=print, now=None, history_days
         conn.commit()
         log(f"  run {run_id}: similar pharmacies and rules ...")
         similar = similar_frame(service, run_id)
-        insert_rows(cursor, schema, "SimilarPharmacies", similar)
+        insert_rows(cursor, schema, "SimilarCustomers", similar)
         heads, items = rule_frames(service, run_id)
         insert_rows(cursor, schema, "BasketRules", heads)
         insert_rows(cursor, schema, "BasketRuleItems", items)
@@ -295,8 +277,8 @@ def export_outputs(service, schema, conn=None, log=print, now=None, history_days
             batch = pharmacies[start:start + PHARMACY_BATCH]
             suggestions = [row for p in batch for row in suggestion_rows(service, p, run_id)]
             reminders = [row for p in batch for row in reminder_rows(service, p, run_id)]
-            counts["suggestions"] += insert_rows(cursor, schema, "PharmacySuggestions",
-                                                 _frame("PharmacySuggestions", suggestions))
+            counts["suggestions"] += insert_rows(cursor, schema, "CustomerSuggestions",
+                                                 _frame("CustomerSuggestions", suggestions))
             counts["reminders"] += insert_rows(cursor, schema, "ReorderReminders",
                                                _frame("ReorderReminders", reminders))
             conn.commit()
@@ -356,8 +338,8 @@ def _drop_unfinished(cursor, schema, now):
 # of the newest run; ModelRuns keeps every run.
 def _drop_old(cursor, schema, run_id, since):
     _delete_runs(cursor, schema, f"RunID < {int(run_id)}",
-                 ("BasketRules", "BasketRuleItems", "SimilarPharmacies"))
-    for table in ("PharmacySuggestions", "ReorderReminders"):
+                 ("BasketRules", "BasketRuleItems", "SimilarCustomers"))
+    for table in ("CustomerSuggestions", "ReorderReminders"):
         cursor.execute(f"DELETE FROM [{schema}].[{table}] WHERE RunID IN (SELECT RunID FROM "
                        f"[{schema}].[ModelRuns] WHERE RunDate < %s OR Status = 'failed')", (since,))
 
@@ -389,100 +371,6 @@ def export_in_background(service, log=print):
     return thread
 
 
-# ----------------------------------------------------------------------
-# Website feedback
-# ----------------------------------------------------------------------
-
-# Sends the events of the local feedback file to the schema's UserFeedback.
-class FeedbackSync:
-    def __init__(self, schema, path=FEEDBACK_DB, interval=FEEDBACK_SYNC_SECONDS,
-                 retry=FEEDBACK_SYNC_RETRY_SECONDS, log=print, connect_fn=connect):
-        _check(schema)
-        self.schema, self.path, self.interval, self.retry = schema, Path(path), interval, retry
-        self.log, self.connect_fn = log, connect_fn
-        # Where the events were last sent: a new database or schema starts from the first event.
-        self.target = f"sent:{db_settings().get('DB_NAME')}.{schema}"
-        self._stop = threading.Event()
-        self._thread = None
-
-    def start(self):
-        self._thread = threading.Thread(target=self._run, name="feedback-sync", daemon=True)
-        self._thread.start()
-        return self
-
-    def stop(self):
-        self._stop.set()
-
-    # Send the next events not sent yet (at most `limit`); return how many.
-    def sync_once(self, conn, limit=FEEDBACK_BATCH):
-        if not self.path.exists():
-            return 0
-        local = sqlite3.connect(str(self.path), timeout=30)
-        try:
-            if local.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone() is None:
-                return 0
-            with local:
-                local.execute("CREATE TABLE IF NOT EXISTS db_sync (key TEXT PRIMARY KEY, value TEXT)")
-                local.execute("INSERT OR IGNORE INTO db_sync VALUES ('source_id', ?)", (uuid.uuid4().hex,))
-            state = dict(local.execute("SELECT key, value FROM db_sync").fetchall())
-            last = int(state.get(self.target) or 0)
-            rows = local.execute(
-                "SELECT rowid, created_at, pharmacy_id, product_id, event, page, recommendation_type, "
-                "rank, score, reasons FROM events WHERE rowid > ? ORDER BY rowid LIMIT ?",
-                (last, limit)).fetchall()
-            if not rows:
-                return 0
-            frame = pd.DataFrame(rows, columns=["LocalEventID", "EventDate", "MainAccount_ID", "ProductMain_ID",
-                                                "EventType", "Page", "RecommendationType", "Rank", "Score",
-                                                "ReasonCodes"])
-            frame.insert(0, "SourceID", state["source_id"])
-            frame["EventDate"] = pd.to_datetime(frame["EventDate"], format="ISO8601")
-            frame["ReasonCodes"] = frame["ReasonCodes"].replace("", None)
-            insert_rows(conn.cursor(), self.schema, "UserFeedback", frame, skip_existing=True)
-            conn.commit()
-            with local:
-                local.execute("INSERT OR REPLACE INTO db_sync VALUES (?, ?)", (self.target, str(rows[-1][0])))
-            return len(rows)
-        finally:
-            local.close()
-
-    def _run(self):
-        conn, failing, delay = None, False, 0
-        while not self._stop.wait(delay):
-            try:
-                if conn is None:
-                    conn = self.connect_fn()
-                    ensure_tables(conn.cursor(), self.schema)
-                    conn.commit()
-                while self.sync_once(conn) == FEEDBACK_BATCH:
-                    pass
-                if failing:
-                    self.log("Website events are sent to the database again.")
-                failing, delay = False, self.interval
-            except Exception as error:  # noqa: BLE001 - kept locally, retried
-                if not failing:
-                    self.log(f"WARNING: website events can't be sent to the database "
-                             f"({type(error).__name__}: {error}); they are kept and sent later.")
-                failing, delay = True, self.retry
-                try:
-                    if conn is not None:
-                        conn.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                conn = None
-
-
-# Start sending the website's events when DB_STORE_SCHEMA is set; returns the
-# FeedbackSync, or None.
-def start_feedback_sync(path=FEEDBACK_DB, log=print):
-    try:
-        schema = store_schema()
-    except ValueError as error:
-        log(f"WARNING: {error} Website events are not sent to the database.")
-        return None
-    return FeedbackSync(schema, path, log=log).start() if schema else None
-
-
 if __name__ == "__main__":
     import argparse
 
@@ -490,12 +378,10 @@ if __name__ == "__main__":
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--export", action="store_true",
                         help="Write the outputs of the saved model (Data/model.pkl) now.")
-    parser.add_argument("--sync-feedback", action="store_true",
-                        help="Send the website events not sent yet.")
     args = parser.parse_args()
     schema = store_schema()
     if schema is None:
-        raise SystemExit(f"Set DB_STORE_SCHEMA in {ENV_PATH} (e.g. DB_STORE_SCHEMA=ML).")
+        raise SystemExit(f"Set DB_STORE_SCHEMA in {ENV_PATH} (e.g. DB_STORE_SCHEMA=Recommend).")
     connection = connect()
     try:
         cur = connection.cursor()
@@ -510,12 +396,6 @@ if __name__ == "__main__":
                 raise SystemExit("There is no saved model (Data/model.pkl).")
             saved = saved._attach(FEEDBACK_DB, local_store.LOCAL_STORE_DB)
             print(export_outputs(saved, schema, conn=connection))
-        if args.sync_feedback:
-            sync = FeedbackSync(schema)
-            total = 0
-            while (sent := sync.sync_once(connection)) > 0:
-                total += sent
-            print(f"Sent {total} events.")
         cur.execute("SELECT DB_NAME()")
         print(f"Database {cur.fetchone()[0]}, schema {schema}.")
         cur.execute(f"SELECT TOP 5 RunID, RunDate, Status, SuggestionRows, ReminderRows, RuleCount, SimilarRows "

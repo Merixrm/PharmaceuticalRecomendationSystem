@@ -18,10 +18,13 @@ group is set to "no signal" in turn and the drop in the predicted log-odds
 is its contribution, so the reasons are what the model actually used.
 """
 
+import functools
+
 import numpy as np
 import pandas as pd
 from scipy import sparse
 from sklearn.ensemble import HistGradientBoostingClassifier
+from threadpoolctl import ThreadpoolController
 
 from config import (
     FEEDBACK_IN_MODEL,
@@ -280,6 +283,17 @@ def purchase_rows(snapshot, days, rng, horizon=RANK_HORIZON_DAYS,
     return features[keep], label[keep]
 
 
+# Predictions of at most this many rows run on one thread (see _predict).
+SINGLE_THREAD_ROWS = 500
+
+
+# The thread pools of the loaded libraries, found once: looking them up
+# costs about a millisecond, switching a limit with them microseconds.
+@functools.cache
+def _threads():
+    return ThreadpoolController()
+
+
 # A gradient-boosted classifier over grouped features that explains each
 # prediction by its groups. It is trained on a sample of the negatives;
 # predicted odds are scaled back by that sample.
@@ -306,13 +320,24 @@ class GroupClassifier:
                 early_stopping=False, random_state=seed)
             self.classifier.fit(train.to_numpy(), label)
 
+    # Return the classifier's probability of each row of values. A few
+    # hundred rows (one pharmacy's list and its reason variants) run on one
+    # thread: starting the OpenMP threads for each of the 400 trees costs more
+    # than the prediction (about twice the time on 2 cores, more with more).
+    # The limit holds for the calling thread only.
+    def _predict(self, values):
+        if len(values) > SINGLE_THREAD_ROWS:
+            return self.classifier.predict_proba(values)[:, 1]
+        with _threads().limit(limits=1, user_api="openmp"):
+            return self.classifier.predict_proba(values)[:, 1]
+
     # Return the predicted probability of each row of features.
     def probability(self, features):
         if features.empty:
             return np.zeros(0)
         if self.classifier is None:
             return np.clip(features[self.fallback].fillna(0).to_numpy(), 0, 1)
-        odds = self.classifier.predict_proba(features[self.features].to_numpy())[:, 1]
+        odds = self._predict(features[self.features].to_numpy())
         odds = odds / np.clip(1 - odds, 1e-9, None) * self.negative_sample
         return odds / (1 + odds)
 
@@ -343,7 +368,7 @@ class GroupClassifier:
         # One prediction call for the rows and all their variants.
         frames = [features] + [self.without(features, group) for group in self.reasons]
         values = np.concatenate([frame[self.features].to_numpy() for frame in frames])
-        p = np.clip(self.classifier.predict_proba(values)[:, 1], 1e-6, 1 - 1e-6)
+        p = np.clip(self._predict(values), 1e-6, 1 - 1e-6)
         logit = np.log(p / (1 - p)).reshape(len(frames), len(features))
         return pd.DataFrame({group: logit[0] - logit[i + 1] for i, group in enumerate(self.reasons)},
                             index=features.index)

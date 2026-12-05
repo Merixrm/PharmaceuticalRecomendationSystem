@@ -6,18 +6,11 @@
 # ----------------------------------------------------------------------
 # Private input data
 # Customer and sales records are confidential and must never be committed.
-# Everything written to Data/ comes from the company database, so the
-# local store, the saved model and the CSV files are ignored as well.
+# Everything in Data/ comes from the company database or the website's
+# users (CSV files, local store, saved model, feedback log, refresh lock),
+# so the whole directory is ignored.
 # ----------------------------------------------------------------------
-/Data/*.csv
-/Data/*.sqlite*
-/Data/generic_mapping.json
-# Temporary file written while the generic mapping is saved atomically.
-/Data/*.tmp
-# Lock file of scripts/refresh_data.sh.
-/Data/.refresh.lock
-/Data/model.pkl
-/Data/.rebuild
+/Data/
 
 # ----------------------------------------------------------------------
 # Python bytecode and tool caches
@@ -64,9 +57,17 @@ htmlcov/
 # ----------------------------------------------------------------------
 .env
 .env.*
-!.env.example
 !.env.sample
-.claude/settings.local.json
+# Claude Code's local skills and settings.
+/.claude/
+# Server settings templates (deploy/server.env, deploy/db-tunnel.service).
+# Already tracked files stay tracked until removed with `git rm --cached`.
+/deploy/
+
+# ----------------------------------------------------------------------
+# Local documents (reports, notes)
+# ----------------------------------------------------------------------
+/docs/
 
 # ----------------------------------------------------------------------
 # Editors and operating systems

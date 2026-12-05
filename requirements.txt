@@ -5,9 +5,11 @@
 #     python3 -m venv myenv
 #     ./myenv/bin/python -m pip install -r requirements.txt
 #
-# Versions are pinned so results are reproducible. Other packages
-# (scipy, joblib, threadpoolctl, python-dateutil, ...) are installed
-# automatically as dependencies of the packages below.
+# Every installed package is pinned to its exact version, the dependencies
+# of the packages below included (last section), so every install and every
+# image build (Dockerfile.api) gets the same set the engine was tested with.
+# After changing a version or adding a package, install it in myenv and
+# update the dependency section from `./myenv/bin/python -m pip freeze`.
 # The website in web-base44/ is a separate Node.js app and does not use
 # this file; see web-base44/README.md. It calls the engine through api.py.
 # ======================================================================
@@ -22,6 +24,9 @@ numpy==2.5.3
 # gradient-boosted purchase and basket models.
 scikit-learn==1.9.0
 
+# One thread for the models' small predictions (src/ranker.py).
+threadpoolctl==3.6.0
+
 # FP-Growth frequent itemsets: multi-item basket rules and the generic rules page.
 mlxtend==0.25.0
 
@@ -34,3 +39,39 @@ httpx==0.28.1
 
 # SQL Server driver used by src/database.py to read the sales database.
 pymssql==2.4.4
+
+# Dependencies of the packages above, pinned for reproducible installs.
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.1
+certifi==2026.7.22
+click==8.5.0
+cloudpickle==3.1.2
+contourpy==1.3.3
+cycler==0.12.1
+fonttools==4.64.0
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+idna==3.20
+joblib==1.6.0
+kiwisolver==1.5.1
+matplotlib==3.11.1
+narwhals==2.25.0
+opentelemetry-api==1.45.1
+packaging==26.3
+pillow==12.3.0
+pydantic==2.14.0
+pydantic_core==2.50.0
+pyparsing==3.3.2
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.4
+PyYAML==6.0.3
+scipy==1.18.1
+six==1.17.0
+starlette==1.7.0
+typing_extensions==4.16.0
+typing-inspection==0.4.4
+uvloop==0.23.0
+watchfiles==1.3.0
+websockets==17.2

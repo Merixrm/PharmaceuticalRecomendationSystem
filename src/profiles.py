@@ -133,14 +133,6 @@ class PharmacyProfiles:
             [self.pharmacies[np.concatenate(pharmacies)], self.products[np.concatenate(products)]],
             names=KEYS)
 
-    # Return a pharmacy's persona shares, largest first, as [(persona, share)].
-    def persona_mix(self, pharmacy_id):
-        row = self.pharmacies.get_indexer([pharmacy_id])[0]
-        if row < 0:
-            return []
-        order = np.argsort(-self.mix[row])
-        return [(int(k), float(self.mix[row, k])) for k in order if self.mix[row, k] > 0]
-
     # Return the persona that most makes the product fit the pharmacy, and its
     # share of the pharmacy's buying: (persona, share), or (None, 0.0).
     def best_persona(self, pharmacy_id, product_id):

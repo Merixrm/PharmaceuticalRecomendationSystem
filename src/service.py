@@ -112,7 +112,6 @@ def _frame(frame, columns):
 # Website data
 # ======================================================================
 
-# Read the product catalog (from src/database.py): product ID -> display fields.
 # Category of a product without a therapeutic category, from a broad generic
 # name such as "FOOD SUPPLEMENTS" (matched on its letters, misspellings included).
 CATEGORY_BY_GENERIC_NAME = [
@@ -137,6 +136,7 @@ def product_category(category, generic_name):
     return OTHER_CATEGORY
 
 
+# Read the product catalog (from src/database.py): product ID -> display fields.
 def load_catalog(products):
     frame = _frame(products, ["ProductMain_ID"])
     catalog = {}
@@ -407,8 +407,6 @@ class RecommendationService:
             "genericCount": len(self.site.generic_to_products),
             "ruleCount": len(self.site.rules_list),
             "catalogProductCount": len(self.catalog),
-            "syntheticGenerics": False,
-            "engine": "product" if self.engine is not None else "generic",
             "currency": "toman",
             "neighborRadiusKm": NEIGHBOR_RADIUS_KM,
             "trendMinNeighbors": TREND_MIN_NEIGHBORS,

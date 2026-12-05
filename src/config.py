@@ -1,4 +1,4 @@
-"""Define data paths, model settings, scoring weights and demo inputs."""
+"""Define data paths and the settings of the data, the model and the website."""
 
 from pathlib import Path
 
@@ -166,8 +166,7 @@ UPCOMING_DAYS = 14
 UPCOMING_LIMIT = 30
 UPCOMING_MIN_PROBABILITY = 0.2
 # FEEDBACK_DB: local SQLite file of the website's events and votes
-#   (src/feedback.py); with DB_STORE_SCHEMA set, each event is also copied
-#   to that schema's UserFeedback table (src/db_store.py).
+#   (src/feedback.py), and of the pharmacies' carts (src/cart.py).
 # FEEDBACK_DISLIKE_DAYS: a product a pharmacy disliked is not suggested to it
 #   again for this many days (unless it likes or clears its vote).
 # FEEDBACK_IN_MODEL: add the feedback features to the purchase model. Off
@@ -182,11 +181,7 @@ FEEDBACK_WINDOW_DAYS = 180
 # REC_HISTORY_DAYS: suggestions and reorder reminders of runs this many days
 #   old are kept (to measure what was bought afterwards); rules and similar
 #   pharmacies only of the latest run.
-# FEEDBACK_SYNC_SECONDS: new website events are sent to the database this
-#   often; FEEDBACK_SYNC_RETRY_SECONDS: wait after a failed send.
 REC_HISTORY_DAYS = 90
-FEEDBACK_SYNC_SECONDS = 5
-FEEDBACK_SYNC_RETRY_SECONDS = 60
 # REASON_MIN_CONTRIBUTION: a feature group is named as a reason when it adds
 #   at least this much to the log-odds of the recommendation; at most
 #   REASON_LIMIT reasons, and always at least one.

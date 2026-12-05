@@ -19,14 +19,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Where the Python packages come from: the official PyPI, unless a build
 # machine can't reach it (the package files live on files.pythonhosted.org,
 # which some networks block); then set PIP_INDEX_URL in .env to a mirror.
-# The versions are pinned either way: requirements.txt names the packages,
-# constraints.txt fixes the exact version of every one installed, the
-# dependencies included, so each build gets the same set.
+# The versions are pinned either way: requirements.txt fixes the exact
+# version of every package installed, the dependencies included, so each
+# build gets the same set.
 ARG PIP_INDEX_URL=https://pypi.org/simple
 
 # Install dependencies first so this layer is cached until the pins change.
-COPY requirements.txt constraints.txt ./
-RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.txt -c constraints.txt
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.txt
 
 COPY api.py ./
 COPY src ./src

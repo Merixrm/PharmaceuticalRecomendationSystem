@@ -41,7 +41,7 @@ class FeedbackStoreTests(unittest.TestCase):
     def test_unknown_event(self):
         with self.assertRaises(ValueError):
             self.store.record(1, [{"event": "like", "product_id": 1}, {"event": "buy", "product_id": 2}])
-        self.assertEqual(self.store.counts(), {})
+        self.assertTrue(self.store.events().empty)
 
     # Feedback features use only the events up to the snapshot date.
     def test_feedback_tables(self):

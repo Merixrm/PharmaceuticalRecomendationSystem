@@ -45,7 +45,6 @@ export default function RuleOverlay({
         const op = edgeOpacity(r.id);
         const strong = highlightedRuleIds.has(r.id);
         const w = strong ? 2.2 : 1.4;
-        const dim = hasFocus && !strong;
         return (
           <g key={`re-${r.id}`} opacity={op} style={{ pointerEvents: "none" }}>
             {r.antecedents.map((pid) => {

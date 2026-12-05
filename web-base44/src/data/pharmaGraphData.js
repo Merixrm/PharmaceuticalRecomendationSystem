@@ -355,7 +355,7 @@ products.forEach((p) =>
   const byGen = {};
   products.forEach((p) => p.genericDrugIds.forEach((gid) => (byGen[gid] ||= []).push(p.id)));
   const seen = new Set();
-  Object.entries(byGen).forEach(([gid, list]) => {
+  Object.values(byGen).forEach((list) => {
     for (let i = 0; i < list.length - 1; i++) {
       const a = list[i], b = list[i + 1];
       const key = a < b ? `${a}|${b}` : `${b}|${a}`;
